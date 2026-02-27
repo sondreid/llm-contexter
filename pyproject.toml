@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "llm-context"
+version = "0.1.0"
+description = "CLI tool for managing LLM interactions"
+requires-python = ">=3.10"
+dependencies = [
+    "typer>=0.9",
+    "anthropic>=0.18",
+    "openai>=1.0",
+    "pyyaml>=6.0",
+    "pydantic>=2.0",
+    "rich>=13.0",
+]
+
+[project.scripts]
+contexter = "llm_context.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/llm_context"]
