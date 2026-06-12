@@ -1,0 +1,286 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using LlmContexter.Adapters;
+using LlmContexter.Store;
+using LlmContexter.Sync;
+
+namespace LlmContexter;
+
+public sealed class ContexterError(string message) : Exception(message);
+
+public static class Program
+{
+    private static readonly ToolAdapter[] Adapters =
+    {
+        new ClaudeAdapter(),
+        new CodexAdapter(),
+        new GrokAdapter(),
+    };
+
+    private static readonly CanonicalStore Store = new();
+
+    public static int Main(string[] args)
+    {
+        if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
+            return Usage();
+
+        try
+        {
+            var rest = args[1..];
+            return args[0] switch
+            {
+                "sync" => CmdSync(rest),
+                "import" => CmdImport(rest),
+                "rules" => CmdRules(rest),
+                "skills" => CmdSkills(rest),
+                "project" => CmdProject(rest),
+                "status" => CmdStatus(),
+                _ => CmdLaunch(args[0], rest),
+            };
+        }
+        catch (ContexterError e)
+        {
+            Console.Error.WriteLine($"error: {e.Message}");
+            return 1;
+        }
+    }
+
+    private static int Usage()
+    {
+        Console.WriteLine($"""
+            llm-contexter — one set of userrules and skills, synced to every coding CLI
+
+            usage:
+              llm-contexter <tool> [args...]   sync rules+skills for <tool>, then launch it
+              llm-contexter sync [tool]        sync one tool, or all tools
+              llm-contexter import <tool>      pull <tool>'s existing rules/skills into the store
+              llm-contexter rules show|edit|path
+              llm-contexter skills list|new <name>
+              llm-contexter project <name>     create project doc set if new; print its store path
+              llm-contexter project <name> sync   write project docs into the repo you're in
+              llm-contexter project list
+              llm-contexter status             store + per-tool overview
+
+            tools: {string.Join(", ", Adapters.Select(a => a.Name))}
+            store: {Paths.CanonicalRoot}
+            """);
+        return 0;
+    }
+
+    private static ToolAdapter ResolveTool(string? name)
+    {
+        if (name is null)
+            throw new ContexterError($"missing tool name (expected one of: {string.Join(", ", Adapters.Select(a => a.Name))})");
+        return Adapters.FirstOrDefault(a => a.Name == name)
+            ?? throw new ContexterError($"unknown tool '{name}' (expected one of: {string.Join(", ", Adapters.Select(a => a.Name))})");
+    }
+
+    private static int CmdLaunch(string tool, string[] toolArgs)
+    {
+        var adapter = ResolveTool(tool);
+        SyncEngine.Sync(adapter, Store);
+
+        var psi = new ProcessStartInfo(adapter.Executable) { UseShellExecute = false };
+        foreach (var a in toolArgs)
+            psi.ArgumentList.Add(a);
+
+        // Let Ctrl+C reach the child without killing the wrapper mid-wait.
+        Console.CancelKeyPress += (_, e) => e.Cancel = true;
+
+        try
+        {
+            using var process = Process.Start(psi)
+                ?? throw new ContexterError($"failed to start '{adapter.Executable}'");
+            process.WaitForExit();
+            return process.ExitCode;
+        }
+        catch (Win32Exception)
+        {
+            throw new ContexterError($"'{adapter.Executable}' not found on PATH — is {adapter.Name} installed?");
+        }
+    }
+
+    private static int CmdSync(string[] rest)
+    {
+        var targets = rest.Length > 0 ? new[] { ResolveTool(rest[0]) } : Adapters;
+        foreach (var adapter in targets)
+            SyncEngine.Sync(adapter, Store);
+        return 0;
+    }
+
+    private static int CmdImport(string[] rest)
+    {
+        var adapter = ResolveTool(rest.ElementAtOrDefault(0));
+
+        if (File.Exists(adapter.RulesFile))
+        {
+            var content = ManagedBlock.Strip(File.ReadAllText(adapter.RulesFile)).Trim();
+            if (content.Length > 0)
+            {
+                Store.SaveUserRules(content);
+                // Adopt the file: move the imported content into the managed block so
+                // the next sync doesn't leave it duplicated outside the markers.
+                File.WriteAllText(adapter.RulesFile, ManagedBlock.Upsert(null, content));
+                Console.WriteLine($"userrules <- {adapter.RulesFile} (previous saved as userrules.md.bak)");
+            }
+            else
+            {
+                Console.WriteLine($"[{adapter.Name}] rules file contains only llm-contexter-managed content — nothing to import");
+            }
+        }
+        else
+        {
+            Console.WriteLine($"[{adapter.Name}] no rules file at {adapter.RulesFile}");
+        }
+
+        var count = adapter.ImportSkills();
+        Console.WriteLine($"{count} skill(s) imported into {Paths.SkillsDir}");
+        Console.WriteLine($"run 'llm-contexter sync' to push to the other tools");
+        return 0;
+    }
+
+    private static int CmdRules(string[] rest)
+    {
+        switch (rest.ElementAtOrDefault(0))
+        {
+            case "show":
+                Console.WriteLine(Store.LoadUserRules() ?? $"(no userrules yet — {Paths.UserRules})");
+                return 0;
+
+            case "path":
+                Console.WriteLine(Paths.UserRules);
+                return 0;
+
+            case "edit":
+                Directory.CreateDirectory(Paths.CanonicalRoot);
+                if (!File.Exists(Paths.UserRules))
+                    File.WriteAllText(Paths.UserRules, "# My user rules\n\n");
+                var editor = Environment.GetEnvironmentVariable("EDITOR") ?? "vi";
+                var psi = new ProcessStartInfo(editor) { UseShellExecute = false };
+                psi.ArgumentList.Add(Paths.UserRules);
+                Process.Start(psi)?.WaitForExit();
+                Console.WriteLine("run 'llm-contexter sync' to push the change to all tools");
+                return 0;
+
+            default:
+                throw new ContexterError("usage: llm-contexter rules show|edit|path");
+        }
+    }
+
+    private static int CmdSkills(string[] rest)
+    {
+        switch (rest.ElementAtOrDefault(0))
+        {
+            case "list" or null:
+                var skills = Store.ListSkills();
+                if (skills.Count == 0)
+                {
+                    Console.WriteLine($"no skills yet — create one with 'llm-contexter skills new <name>' ({Paths.SkillsDir})");
+                    return 0;
+                }
+                foreach (var skill in skills)
+                    Console.WriteLine($"  {skill.Name,-24} {skill.Description ?? ""}");
+                return 0;
+
+            case "new":
+                var name = rest.ElementAtOrDefault(1)
+                    ?? throw new ContexterError("usage: llm-contexter skills new <name>");
+                var created = Store.CreateSkill(name);
+                Console.WriteLine($"created {created.SkillFile} — edit it, then run 'llm-contexter sync'");
+                return 0;
+
+            default:
+                throw new ContexterError("usage: llm-contexter skills list|new <name>");
+        }
+    }
+
+    private static int CmdProject(string[] rest)
+    {
+        var store = new ProjectStore();
+        switch (rest.ElementAtOrDefault(0))
+        {
+            case null:
+                throw new ContexterError("usage: llm-contexter project <name> [sync] | project list");
+
+            case "list":
+                var projects = store.List();
+                if (projects.Count == 0)
+                    Console.WriteLine($"no projects yet — create one with 'llm-contexter project <name>' ({Paths.ProjectsDir})");
+                foreach (var p in projects)
+                    Console.WriteLine($"  {p.Name,-24} {p.Dir}");
+                return 0;
+
+            case var name when rest.ElementAtOrDefault(1) == "sync":
+                var project = store.Get(name)
+                    ?? throw new ContexterError($"unknown project '{name}' — create it first with 'llm-contexter project {name}'");
+                ProjectSync.Sync(project, FindRepoRoot(Directory.GetCurrentDirectory()));
+                return 0;
+
+            case var name when rest.Length == 1:
+                var existing = store.Get(name);
+                if (existing is null)
+                {
+                    existing = store.Create(name);
+                    // Path on stdout so `$EDITOR (llm-contexter project x)` works; chatter on stderr.
+                    Console.Error.WriteLine($"created project '{name}' — edit PROJECT.md and docs/, then run 'llm-contexter project {name} sync' inside the repo");
+                }
+                Console.WriteLine(existing.Dir);
+                return 0;
+
+            default:
+                throw new ContexterError("usage: llm-contexter project <name> [sync] | project list");
+        }
+    }
+
+    /// <summary>Walk up from cwd to the enclosing git root, matching how the wrapped tools discover project docs.</summary>
+    private static string FindRepoRoot(string cwd)
+    {
+        for (var dir = new DirectoryInfo(cwd); dir is not null; dir = dir.Parent)
+        {
+            if (Directory.Exists(Path.Combine(dir.FullName, ".git")) || File.Exists(Path.Combine(dir.FullName, ".git")))
+                return dir.FullName;
+        }
+        Console.Error.WriteLine($"warning: no .git found above {cwd} — syncing into the current directory");
+        return cwd;
+    }
+
+    private static int CmdStatus()
+    {
+        var rules = Store.LoadUserRules();
+        var skills = Store.ListSkills();
+        Console.WriteLine($"store:     {Paths.CanonicalRoot}");
+        Console.WriteLine($"userrules: {(rules is null ? "missing" : $"{rules.Length} chars")}");
+        Console.WriteLine($"skills:    {skills.Count} ({string.Join(", ", skills.Select(s => s.Name))})");
+        var projects = new ProjectStore().List();
+        Console.WriteLine($"projects:  {projects.Count} ({string.Join(", ", projects.Select(p => p.Name))})");
+        Console.WriteLine();
+
+        foreach (var adapter in Adapters)
+        {
+            var installed = FindOnPath(adapter.Executable) ? "installed" : "not on PATH";
+            var rulesState = "rules: not synced";
+            if (rules is not null && File.Exists(adapter.RulesFile))
+            {
+                var current = ManagedBlock.Extract(File.ReadAllText(adapter.RulesFile));
+                rulesState = current == rules.Trim() ? "rules: in sync" : "rules: stale (run sync)";
+            }
+            var skillState = adapter.SupportsSkills
+                ? $"skills: {SyncState.Load(adapter.Name).Files.Count} file(s) synced"
+                : "skills: unsupported";
+            Console.WriteLine($"  {adapter.Name,-8} {installed,-12} {rulesState,-24} {skillState}");
+        }
+        return 0;
+    }
+
+    private static bool FindOnPath(string executable)
+    {
+        var path = Environment.GetEnvironmentVariable("PATH") ?? "";
+        var extensions = OperatingSystem.IsWindows()
+            ? new[] { ".exe", ".cmd", ".bat" }
+            : new[] { "" };
+        return path.Split(Path.PathSeparator)
+            .Where(dir => dir.Length > 0)
+            .SelectMany(dir => extensions.Select(ext => Path.Combine(dir, executable + ext)))
+            .Any(File.Exists);
+    }
+}

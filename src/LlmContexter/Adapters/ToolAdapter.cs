@@ -1,0 +1,44 @@
+using LlmContexter.Store;
+
+namespace LlmContexter.Adapters;
+
+/// <summary>
+/// One adapter per wrapped CLI. An adapter knows where the tool reads its
+/// global user rules from and how skills map onto the tool's own layout.
+/// </summary>
+public abstract class ToolAdapter
+{
+    public abstract string Name { get; }
+    public virtual string Executable => Name;
+
+    /// <summary>The tool's native global rules file (e.g. ~/.claude/CLAUDE.md).</summary>
+    public abstract string RulesFile { get; }
+
+    /// <summary>True if this adapter can materialize skills for the tool.</summary>
+    public virtual bool SupportsSkills => true;
+
+    /// <summary>
+    /// Writes the canonical skills into the tool's layout and returns the
+    /// absolute paths of every file written (used for stale-file cleanup).
+    /// </summary>
+    public abstract List<string> SyncSkills(IReadOnlyList<Skill> skills);
+
+    /// <summary>Directory whose empty subdirectories may be pruned after stale-file cleanup.</summary>
+    public virtual string? PrunableSkillsRoot => null;
+
+    /// <summary>Copies the tool's existing skills into the canonical store. Returns count.</summary>
+    public virtual int ImportSkills() => 0;
+
+    protected static List<string> CopyTree(string sourceDir, string targetDir)
+    {
+        var written = new List<string>();
+        foreach (var source in Directory.GetFiles(sourceDir, "*", SearchOption.AllDirectories))
+        {
+            var target = Path.Combine(targetDir, Path.GetRelativePath(sourceDir, source));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(source, target, overwrite: true);
+            written.Add(target);
+        }
+        return written;
+    }
+}

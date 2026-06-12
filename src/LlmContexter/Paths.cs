@@ -1,0 +1,21 @@
+namespace LlmContexter;
+
+/// <summary>
+/// Well-known locations. The canonical store is the single source of truth that
+/// gets synced out to each tool's native config location.
+/// </summary>
+public static class Paths
+{
+    public static string Home =>
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+    /// <summary>Root of the canonical store. Overridable for tests via LLM_CONTEXTER_HOME.</summary>
+    public static string CanonicalRoot =>
+        Environment.GetEnvironmentVariable("LLM_CONTEXTER_HOME")
+        ?? Path.Combine(Home, ".llm-contexter");
+
+    public static string UserRules => Path.Combine(CanonicalRoot, "userrules.md");
+    public static string SkillsDir => Path.Combine(CanonicalRoot, "skills");
+    public static string ProjectsDir => Path.Combine(CanonicalRoot, "projects");
+    public static string StateDir => Path.Combine(CanonicalRoot, "state");
+}
