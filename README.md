@@ -10,15 +10,40 @@ before launching it.
 POC. Userrules + skills sync is implemented; context retention and model
 delegation are design docs only — see [docs/](docs/).
 
-## Build & install
+## Install
 
-Requires the .NET 8 SDK.
+Building requires the .NET 8 SDK. Publish a release build into a directory on
+your `PATH`:
 
 ```sh
-dotnet build src/LlmContexter
-# or produce a single self-contained binary:
-dotnet publish src/LlmContexter -c Release -o ~/.local/bin --self-contained -p:PublishSingleFile=true
+dotnet publish src/LlmContexter -c Release -o ~/.local/bin
+llm-contexter status   # verify
 ```
+
+### Making it durable
+
+- **PATH** — make sure `~/.local/bin` is on your `PATH` permanently:
+  - fish: `fish_add_path ~/.local/bin` (persists by itself)
+  - bash/zsh: add `export PATH="$HOME/.local/bin:$PATH"` to `~/.bashrc` / `~/.zshrc`
+- **Updating** — after pulling or changing the code, re-run the same publish
+  command; it overwrites the installed binary in place:
+
+  ```sh
+  dotnet publish src/LlmContexter -c Release -o ~/.local/bin
+  ```
+- **No .NET runtime on the target machine?** Publish self-contained instead —
+  a single file with the runtime bundled (bigger, but no dependencies):
+
+  ```sh
+  dotnet publish src/LlmContexter -c Release --self-contained -r linux-x64 \
+    -p:PublishSingleFile=true -o ~/.local/bin
+  ```
+- **Prefer `llm_contexter` (underscore)?** Add an alias:
+  - fish: `alias --save llm_contexter=llm-contexter`
+  - bash/zsh: `alias llm_contexter=llm-contexter` in your rc file
+
+The binary has no state of its own — everything lives in `~/.llm-contexter/`,
+so reinstalling or updating never loses rules, skills, or projects.
 
 ## Quick start
 
