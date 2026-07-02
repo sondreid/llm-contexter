@@ -1,8 +1,13 @@
 # Future design: context retention & task delegation
 
-> Status: **design only** — none of this is implemented. The POC scope is
-> userrules + skills sync ([architecture.md](architecture.md)). This doc exists
-> so the POC's decisions don't paint us into a corner.
+> Status: **partially implemented.** The delegation slice now exists as
+> [agents mode](agents.md): tiered routing (starter model → small/medium/large),
+> CLI-backed execution, SQLite session tracking, recursion with depth limits,
+> kill/resume. Context retention remains design-only. The phases below predate
+> agents mode; where they differ, agents.md describes what was actually built
+> (notably: tiers are routed automatically by a starter model rather than
+> chosen by the caller, and shell-out delegation shipped before the
+> skill-mediated phase).
 
 ## The two features
 

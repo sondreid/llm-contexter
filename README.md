@@ -71,6 +71,8 @@ llm-contexter codex --model gpt-5
 | `llm-contexter project <name>` | Create a project doc set (first time) and print its store path — open it in your editor |
 | `llm-contexter project <name> sync` | Run inside a repo: write the project docs into that repo's tool files |
 | `llm-contexter project list` | List project doc sets |
+| `llm-contexter agents "<prompt>"` | Route a task to a small/medium/large model and run it, tracked in SQLite ([docs](docs/agents.md)) |
+| `llm-contexter agents list\|show\|resume\|kill <id>` | Inspect, reopen, or stop agent sessions |
 | `llm-contexter status` | Store overview + per-tool sync state |
 
 ## How it works
@@ -96,6 +98,23 @@ comments**, so anything you wrote by hand in those files is preserved:
 
 Skills removed from the store are removed from the tools on the next sync —
 but only files llm-contexter itself wrote (tracked in `state/`), never yours.
+
+## Agents mode
+
+```sh
+llm-contexter agents "refactor the auth module to use the new token format"
+# [agents] routing via claude:claude-haiku-4-5 ...
+# [agents] tier: large -> claude:claude-opus-4-8
+# ... streamed output ...
+# [agents] session 7 done — resume with: llm-contexter agents resume 7
+```
+
+A cheap starter model classifies the task as `small`/`medium`/`large`; the
+matching model from `~/.llm-contexter/agents/config.json` runs it headless via
+the CLI you're already logged into. Sessions (including sub-agents the base
+model delegates to) are tracked in SQLite — `agents list` to see the tree,
+`agents kill <id>` to stop one, `agents resume <id>` to pick it up
+interactively. Full reference: [docs/agents.md](docs/agents.md).
 
 ## Project docs
 

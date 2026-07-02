@@ -46,6 +46,29 @@ $BIN status
 | Project docs copy + index | files in `projects/myapp/docs/` land in `$T/repo/.claude/docs/` and are listed under `## Project docs` inside each managed block |
 | Project stale cleanup | delete a store doc, resync → the repo copy is gone, repo files outside markers untouched |
 
+## Agents mode
+
+Fully testable without real API calls: put a fake `claude` shell script on
+`PATH` that emits canned stream-json. Branch on the args/prompt:
+
+- `--append-system-prompt` present → it's the router: emit a `result` event
+  with `"Small."` (tests punctuation tolerance)
+- prompt contains `DELEGATE` → run `llm-contexter agents spawn --tier small
+  "subtask work"` from inside the fake (tests recursion + env propagation),
+  then emit assistant/result events
+- prompt contains `SLEEP` → emit init, then `sleep 300` (tests kill)
+- `--resume <id>` present → append to a log file (tests resume argv)
+
+Assertions: `agents list` shows router/base/sub as a tree; `spawn` without
+`LLM_CONTEXTER_SESSION` errors; `LLM_CONTEXTER_DEPTH=99 ... spawn` hits the
+maxDepth error; `kill <id>` leaves no `sleep` process and the row reads
+`killed` (beware pgrep matching your own test script); resume invokes
+`claude --resume <recorded sid>`; and a plain `llm-contexter claude` launch
+must NOT create `~/.llm-contexter/agents/` (invariant 4).
+
+Publish once to a temp dir and put it on PATH instead of `dotnet run` — the
+fake's recursive `llm-contexter` call needs the binary, and it's much faster.
+
 ## Gotchas
 
 - Use `-v q` on `dotnet run` or MSBuild output pollutes the assertions.

@@ -34,6 +34,7 @@ public static class Program
                 "rules" => CmdRules(rest),
                 "skills" => CmdSkills(rest),
                 "project" => CmdProject(rest),
+                "agents" => Agents.AgentsCommand.Run(rest),
                 "status" => CmdStatus(),
                 _ => CmdLaunch(args[0], rest),
             };
@@ -59,6 +60,8 @@ public static class Program
               llm-contexter project <name>     create project doc set if new; print its store path
               llm-contexter project <name> sync   write project docs into the repo you're in
               llm-contexter project list
+              llm-contexter agents "<prompt>"  route task to a small/medium/large model, tracked in sqlite
+              llm-contexter agents list|show <id>|resume <id>|kill <id>
               llm-contexter status             store + per-tool overview
 
             tools: {string.Join(", ", Adapters.Select(a => a.Name))}

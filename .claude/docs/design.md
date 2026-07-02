@@ -45,6 +45,40 @@ Strictly store → repo; `project <name>` prints the store path on **stdout**
 - **Console output convention:** every sync line is prefixed `[<tool>]`;
   commands end with a hint for the natural next command where applicable.
 
+## Agents mode (`Agents/`)
+
+- **Runner = the per-CLI headless knowledge.** `Runners/ClaudeRunner` parses
+  `--output-format stream-json` NDJSON (`system` event → `session_id`,
+  `assistant` → streamed text, `result` → final message). `Runners/CodexRunner`
+  parses `codex exec --json` JSONL (`thread.started` → id, `item.completed`
+  agent messages → streamed text) and reads the final message from
+  `--output-last-message`. These flag/event shapes were verified against the
+  official docs (June 2026); they are the most churn-prone code in the repo —
+  re-verify against the CLIs when something breaks.
+- **No daemon.** Each llm-contexter process runs its session in the foreground
+  and updates its own row; SQLite WAL handles concurrent base+sub writers.
+  Orphan detection (running row, dead pid) happens in `list`/`show`.
+- **Recursion plumbing**: `LLM_CONTEXTER_SESSION` (parent row id) and
+  `LLM_CONTEXTER_DEPTH` env vars travel through the wrapped CLI into any
+  `agents spawn` it runs. `spawn` prints only the final result on stdout
+  because stdout *is* the calling model's command output; progress goes to
+  stderr.
+- **Kill ordering**: the row is marked `killed` before the process is killed,
+  and `Execute` re-checks the row status before completing, so the dying
+  wrapper can't overwrite `killed` with `failed`.
+- **Router tolerance**: answers are trimmed, lowercased, and stripped of
+  trailing punctuation; one retry with a stricter nudge; then a hard error —
+  never a silent default tier.
+- **Delegation must be advertised, permitted, and verbatim — all three.**
+  Field-tested failure: run from inside a repo whose CLAUDE.md teaches
+  `dotnet run --project ...`, and the model reconstructs the spawn command
+  that way → denied → it falls back to its built-in Agent tool, doing the
+  work invisibly outside our tracking. Hence `SelfExe.Path`: the prompt note
+  quotes the exact path of the running binary, the `--allowedTools` rule
+  allows both that path and the bare name, and the note explicitly forbids
+  reconstruction. Denied calls are recorded per-command (`denial_details`)
+  and shown by `agents show` — diagnose from there, not from transcripts.
+
 ## Known limitations (accepted for the POC)
 
 - The wrapper stays resident during the child's lifetime (.NET cannot
