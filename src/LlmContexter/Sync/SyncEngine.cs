@@ -7,15 +7,39 @@ public static class SyncEngine
 {
     public static void Sync(ToolAdapter adapter, CanonicalStore store)
     {
+        Memories.MemorySkill.EnsureSeeded();
         SyncRules(adapter, store);
         SyncSkills(adapter, store);
     }
 
+    /// <summary>
+    /// What the managed rules block should contain: the userrules plus the
+    /// memory index section (so every harness knows which memories exist).
+    /// Null when there is nothing to sync at all.
+    /// </summary>
+    public static string? ComposeRulesBlock(CanonicalStore store)
+    {
+        var parts = new[] { store.LoadUserRules(), new MemoryStore().RulesSection() }
+            .Where(p => p is not null)
+            .ToArray();
+        return parts.Length == 0 ? null : string.Join("\n\n", parts);
+    }
+
     private static void SyncRules(ToolAdapter adapter, CanonicalStore store)
     {
-        var rules = store.LoadUserRules();
+        var rules = ComposeRulesBlock(store);
         if (rules is null)
         {
+            // Nothing to sync — but an earlier sync may have left a block
+            // (e.g. the last memory was just removed), which would go stale.
+            if (File.Exists(adapter.RulesFile) &&
+                File.ReadAllText(adapter.RulesFile) is var text &&
+                ManagedBlock.Extract(text) is not null)
+            {
+                File.WriteAllText(adapter.RulesFile, ManagedBlock.Strip(text));
+                Console.WriteLine($"[{adapter.Name}] removed managed block (store is empty)");
+                return;
+            }
             Console.WriteLine(
                 $"[{adapter.Name}] no userrules at {Paths.UserRules} — skipping. " +
                 $"Seed them with 'llm-contexter rules edit' or 'llm-contexter import <tool>'.");

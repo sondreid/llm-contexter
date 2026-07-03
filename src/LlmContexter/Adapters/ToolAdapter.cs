@@ -29,6 +29,14 @@ public abstract class ToolAdapter
     /// <summary>Copies the tool's existing skills into the canonical store. Returns count.</summary>
     public virtual int ImportSkills() => 0;
 
+    /// <summary>
+    /// Native transcript files the tool wrote for sessions started in
+    /// <paramref name="cwd"/> at or after <paramref name="sinceUtc"/> — used
+    /// for session capture after launch. Default: none (capture unsupported).
+    /// </summary>
+    public virtual IEnumerable<string> FindSessionTranscripts(string cwd, DateTime sinceUtc) =>
+        Enumerable.Empty<string>();
+
     protected static List<string> CopyTree(string sourceDir, string targetDir)
     {
         var written = new List<string>();

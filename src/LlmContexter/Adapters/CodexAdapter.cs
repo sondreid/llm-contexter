@@ -28,6 +28,16 @@ public sealed class CodexAdapter : ToolAdapter
         return written;
     }
 
+    public override IEnumerable<string> FindSessionTranscripts(string cwd, DateTime sinceUtc)
+    {
+        // Rollout files land under date directories (~/.codex/sessions/yyyy/mm/dd/
+        // rollout-<ts>-<uuid>.jsonl) with no cwd in the path, so filter by mtime only.
+        var root = Path.Combine(Paths.Home, ".codex", "sessions");
+        if (!Directory.Exists(root)) return Enumerable.Empty<string>();
+        return Directory.GetFiles(root, "*.jsonl", SearchOption.AllDirectories)
+            .Where(f => File.GetLastWriteTimeUtc(f) >= sinceUtc);
+    }
+
     public override int ImportSkills()
     {
         if (!Directory.Exists(PromptsDir)) return 0;

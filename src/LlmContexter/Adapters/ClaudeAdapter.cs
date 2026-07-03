@@ -23,6 +23,21 @@ public sealed class ClaudeAdapter : ToolAdapter
         return written;
     }
 
+    public override IEnumerable<string> FindSessionTranscripts(string cwd, DateTime sinceUtc)
+    {
+        var root = Path.Combine(Paths.Home, ".claude", "projects");
+        if (!Directory.Exists(root)) return Enumerable.Empty<string>();
+        // Transcripts land in a per-cwd directory whose name is the path with
+        // every non-alphanumeric character flattened to '-'. Search only that
+        // directory when it exists so concurrent sessions elsewhere aren't
+        // swept up; fall back to the whole tree if the slug guess misses.
+        var slug = new string(cwd.Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray());
+        var cwdDir = Path.Combine(root, slug);
+        var searchRoot = Directory.Exists(cwdDir) ? cwdDir : root;
+        return Directory.GetFiles(searchRoot, "*.jsonl", SearchOption.AllDirectories)
+            .Where(f => File.GetLastWriteTimeUtc(f) >= sinceUtc);
+    }
+
     public override int ImportSkills()
     {
         if (!Directory.Exists(SkillsRoot)) return 0;

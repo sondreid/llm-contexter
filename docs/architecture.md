@@ -14,6 +14,7 @@ source of truth and treats each tool's config as a build artifact.
 ```
 userrules.md            # your rules, the only copy you edit
 skills/<name>/SKILL.md  # Claude's skill layout, used as the canonical format
+memories/<name>.md      # cross-session briefings + captured transcripts (memories.md)
 state/<tool>.manifest.json
 ```
 
@@ -90,7 +91,17 @@ cleanup, same mechanism as skills. Note: unlike skills sync, this writes into a
 repo — the managed-block and manifest rules are what make that safe to run
 repeatedly on files that are under the user's version control.
 
-### 6. Launch = sync + exec
+### 6. Memories
+
+Cross-session, cross-tool knowledge follows the same store-is-truth model
+([memories.md](memories.md)): curated briefings under
+`~/.llm-contexter/memories/<name>.md`, accessed by every tool through the
+built-in `memory` skill (shell-out to `llm-contexter memory ...`) plus a
+compact index appended to the managed rules block. Launching a tool also
+captures its raw session transcript into `memories/sessions/` on exit —
+possible because the wrapper stays resident for the whole session.
+
+### 7. Launch = sync + exec
 
 `llm-contexter claude --foo` syncs claude's rules and skills, then starts the
 real `claude` binary with stdio inherited and `--foo` passed through, and exits
@@ -120,7 +131,12 @@ src/LlmContexter/
 ├── Store/
 │   ├── CanonicalStore.cs   # userrules + skills CRUD
 │   ├── ProjectStore.cs     # project doc sets CRUD
+│   ├── MemoryStore.cs      # memories CRUD + index + rules-block section
 │   └── Markdown.cs         # frontmatter helpers
+├── Memories/
+│   ├── MemoryCommand.cs    # `memory ...` CLI; mutations re-sync all tools
+│   ├── MemorySkill.cs      # built-in skill, seeded into the store on sync
+│   └── SessionCapture.cs   # copy native transcripts after launch exits
 ├── Sync/
 │   ├── ManagedBlock.cs     # marker upsert/strip/extract
 │   ├── SyncEngine.cs       # rules + skills sync orchestration

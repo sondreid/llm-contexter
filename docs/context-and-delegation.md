@@ -1,13 +1,15 @@
 # Future design: context retention & task delegation
 
-> Status: **partially implemented.** The delegation slice now exists as
+> Status: **both slices now exist.** The delegation slice shipped as
 > [agents mode](agents.md): tiered routing (starter model → small/medium/large),
 > CLI-backed execution, SQLite session tracking, recursion with depth limits,
-> kill/resume. Context retention remains design-only. The phases below predate
-> agents mode; where they differ, agents.md describes what was actually built
-> (notably: tiers are routed automatically by a starter model rather than
-> chosen by the caller, and shell-out delegation shipped before the
-> skill-mediated phase).
+> kill/resume. The context-retention slice shipped as
+> [memories](memories.md): a `memories/` store root, raw session capture on
+> launch exit, and access via a built-in skill + an index in the managed
+> rules block. The design below predates both; where they differ, agents.md
+> and memories.md describe what was actually built (notably: "contexts"
+> became memories, capture tier 1 is automatic transcript copying rather than
+> manual save, and assisted distillation is still pending).
 
 ## The two features
 

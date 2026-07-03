@@ -46,6 +46,19 @@ $BIN status
 | Project docs copy + index | files in `projects/myapp/docs/` land in `$T/repo/.claude/docs/` and are listed under `## Project docs` inside each managed block |
 | Project stale cleanup | delete a store doc, resync → the repo copy is gone, repo files outside markers untouched |
 
+## Memories
+
+Same sandboxed recipe. The high-value assertions:
+
+| Check | How |
+| --- | --- |
+| Save seeds + syncs everywhere | `echo body \| $BIN memory save x --desc d` → memory file + `MEMORY.md` exist, `skills/memory/SKILL.md` seeded, index line inside every tool's managed block, `prompts/memory.md` written |
+| Scope filtering | save with `--project other`, run `memory list` inside a repo not named `other` → hidden with a stderr hint; `--all` shows it |
+| Sync-on-save is best-effort | `chmod 444` one tool's rules file, save → warning for that tool, the *next* tool still syncs, exit 0 |
+| Capture window | transcript planted with old mtime is NOT captured by a launch; mtime inside the session window is, into `memories/sessions/<tool>/<id>/` with meta.json |
+| Capture never breaks launch | launch exit code always equals the child's, even when capture throws |
+| rm re-syncs | `memory rm x` removes the index line from every managed block |
+
 ## Agents mode
 
 Fully testable without real API calls: put a fake `claude` shell script on

@@ -1,11 +1,13 @@
 # llm-contexter
 
-.NET 8 console app that keeps one canonical set of LLM **userrules** and
-**skills** in `~/.llm-contexter/` and syncs them to each coding CLI's native
-config (claude, codex, grok). `llm-contexter <tool> [args]` syncs, then
-launches the real tool with stdio inherited. **Agents mode**
-(`llm-contexter agents "<prompt>"`) routes a task via a cheap starter model to
-a small/medium/large model and tracks all sessions in SQLite.
+.NET 8 console app that keeps one canonical set of LLM **userrules**,
+**skills**, and **memories** in `~/.llm-contexter/` and syncs them to each
+coding CLI's native config (claude, codex, grok). `llm-contexter <tool> [args]`
+syncs, then launches the real tool with stdio inherited, and captures the
+session transcript on exit. **Agents mode** (`llm-contexter agents "<prompt>"`)
+routes a task via a cheap starter model to a small/medium/large model and
+tracks all sessions in SQLite. **Memories** (`llm-contexter memory ...`) are
+cross-CLI briefings accessed by every harness through a built-in skill.
 
 ## Commands
 
@@ -20,11 +22,12 @@ in [.claude/docs/testing.md](.claude/docs/testing.md).
 
 ## Layout
 
-- `src/LlmContexter/Program.cs` — command dispatch (`sync`, `import`, `rules`, `skills`, `project`, `status`, fallback = launch tool)
-- `src/LlmContexter/Store/` — canonical store CRUD (`userrules.md`, `skills/<name>/SKILL.md`, `projects/<name>/`)
+- `src/LlmContexter/Program.cs` — command dispatch (`sync`, `import`, `rules`, `skills`, `project`, `memory`, `status`, fallback = launch tool)
+- `src/LlmContexter/Store/` — canonical store CRUD (`userrules.md`, `skills/<name>/SKILL.md`, `projects/<name>/`, `memories/<name>.md`)
 - `src/LlmContexter/Sync/` — managed-block upsert, sync engine, project→repo sync, per-tool manifests
 - `src/LlmContexter/Adapters/` — one `ToolAdapter` subclass per wrapped CLI
 - `src/LlmContexter/Agents/` — agents mode: config, SQLite session tracking, per-CLI headless runners
+- `src/LlmContexter/Memories/` — memory CLI, built-in memory skill, post-launch session capture
 - `docs/` — user-facing architecture + future design (context retention, delegation)
 - `.claude/docs/` — contributor detail: invariants, adapter how-to, testing
 
@@ -44,9 +47,12 @@ in [.claude/docs/testing.md](.claude/docs/testing.md).
 5. **Headless agents never get interactive prompts.** Agent sessions run
    `claude -p` / `codex exec`; anything that could block on a TTY question is a
    bug. Permission flags belong in the user's `agents/config.json` `args`.
-6. **Context retention is still docs-only** (`docs/context-and-delegation.md`).
-   Agents mode implements the delegation slice; don't implement context
-   retention without being asked.
+6. **Session capture is best-effort, after exec.** It runs only once the
+   wrapped CLI has exited, does nothing but copy files, and must never change
+   the launch exit code or block on anything. Same spirit for the re-sync
+   after `memory save`/`rm`: a tool whose files can't be written right now
+   (e.g. from inside codex's sandbox) gets a warning, not a failure — the
+   next launch re-syncs it.
 
 All paths derive from `HOME` (store root also honors `LLM_CONTEXTER_HOME`), so
 everything is testable in a throwaway `HOME`.

@@ -34,6 +34,7 @@ public static class Program
                 "rules" => CmdRules(rest),
                 "skills" => CmdSkills(rest),
                 "project" => CmdProject(rest),
+                "memory" or "memories" => Memories.MemoryCommand.Run(rest, Adapters),
                 "agents" => Agents.AgentsCommand.Run(rest),
                 "status" => CmdStatus(),
                 _ => CmdLaunch(args[0], rest),
@@ -60,6 +61,9 @@ public static class Program
               llm-contexter project <name>     create project doc set if new; print its store path
               llm-contexter project <name> sync   write project docs into the repo you're in
               llm-contexter project list
+              llm-contexter memory list|search <q>|show <name>   recall cross-CLI memories
+              llm-contexter memory save <name> [--desc <d>] [--project <repo>]   body on stdin; syncs all tools
+              llm-contexter memory rm <name>|path|sessions list|sessions prune
               llm-contexter agents "<prompt>"  route task to a small/medium/large model, tracked in sqlite
               llm-contexter agents list|show <id>|resume <id>|kill <id>
               llm-contexter status             store + per-tool overview
@@ -92,9 +96,12 @@ public static class Program
 
         try
         {
+            // Small skew so filesystem timestamp granularity can't miss a transcript.
+            var startUtc = DateTime.UtcNow.AddSeconds(-2);
             using var process = Process.Start(psi)
                 ?? throw new ContexterError($"failed to start '{adapter.Executable}'");
             process.WaitForExit();
+            Memories.SessionCapture.Capture(adapter, Directory.GetCurrentDirectory(), startUtc, process.ExitCode);
             return process.ExitCode;
         }
         catch (Win32Exception)
@@ -256,16 +263,20 @@ public static class Program
         Console.WriteLine($"skills:    {skills.Count} ({string.Join(", ", skills.Select(s => s.Name))})");
         var projects = new ProjectStore().List();
         Console.WriteLine($"projects:  {projects.Count} ({string.Join(", ", projects.Select(p => p.Name))})");
+        var memories = new MemoryStore().List();
+        var captured = Memories.SessionCapture.ListCaptured();
+        Console.WriteLine($"memories:  {memories.Count} ({string.Join(", ", memories.Select(m => m.Name))}), {captured.Count} captured session(s)");
         Console.WriteLine();
 
+        var expectedBlock = SyncEngine.ComposeRulesBlock(Store);
         foreach (var adapter in Adapters)
         {
             var installed = FindOnPath(adapter.Executable) ? "installed" : "not on PATH";
             var rulesState = "rules: not synced";
-            if (rules is not null && File.Exists(adapter.RulesFile))
+            if (expectedBlock is not null && File.Exists(adapter.RulesFile))
             {
                 var current = ManagedBlock.Extract(File.ReadAllText(adapter.RulesFile));
-                rulesState = current == rules.Trim() ? "rules: in sync" : "rules: stale (run sync)";
+                rulesState = current == expectedBlock.Trim() ? "rules: in sync" : "rules: stale (run sync)";
             }
             var skillState = adapter.SupportsSkills
                 ? $"skills: {SyncState.Load(adapter.Name).Files.Count} file(s) synced"

@@ -1,14 +1,17 @@
 # llm-contexter
 
-One set of **userrules** and **skills**, maintained in one place and synced to every
-coding CLI you use (Claude Code, Codex, Grok). The CLI is a thin wrapper: run
-`llm-contexter claude` and it makes sure claude has your latest rules and skills
-before launching it.
+One set of **userrules**, **skills**, and **memories**, maintained in one place
+and synced to every coding CLI you use (Claude Code, Codex, Grok). The CLI is a
+thin wrapper: run `llm-contexter claude` and it makes sure claude has your
+latest rules, skills, and memory index before launching it — and captures the
+session transcript when it exits.
 
 ## Status
 
-POC. Userrules + skills sync is implemented; context retention and model
-delegation are design docs only — see [docs/](docs/).
+POC. Implemented: userrules + skills sync, per-repo project doc sets, agents
+mode ([docs/agents.md](docs/agents.md)), and memories — cross-CLI knowledge
+retention ([docs/memories.md](docs/memories.md)). Transcript distillation is
+still design-only — see [docs/](docs/).
 
 ## Install
 
@@ -71,6 +74,9 @@ llm-contexter codex --model gpt-5
 | `llm-contexter project <name>` | Create a project doc set (first time) and print its store path — open it in your editor |
 | `llm-contexter project <name> sync` | Run inside a repo: write the project docs into that repo's tool files |
 | `llm-contexter project list` | List project doc sets |
+| `llm-contexter memory list\|search <q>\|show <name>` | Recall cross-CLI memories ([docs](docs/memories.md)) |
+| `llm-contexter memory save <name> --desc <d>` | Save a memory (body on stdin) and push the index to every tool |
+| `llm-contexter memory sessions list\|prune` | Inspect or clean captured session transcripts |
 | `llm-contexter agents "<prompt>"` | Route a task to a small/medium/large model and run it, tracked in SQLite ([docs](docs/agents.md)) |
 | `llm-contexter agents list\|show\|resume\|kill <id>` | Inspect, reopen, or stop agent sessions |
 | `llm-contexter status` | Store overview + per-tool sync state |
@@ -84,6 +90,9 @@ The canonical store lives in `~/.llm-contexter/`:
 ├── userrules.md          # single source of truth for your rules
 ├── skills/
 │   └── <name>/SKILL.md   # one directory per skill (Claude-style layout)
+├── memories/
+│   ├── <name>.md         # cross-CLI briefings, indexed into every tool's rules
+│   └── sessions/         # transcripts captured when a wrapped CLI exits
 └── state/                # per-tool sync manifests (managed, don't edit)
 ```
 
@@ -134,7 +143,27 @@ natively reads. Files in `projects/<name>/docs/` are copied to the repo's
 wherever you run it inside the repo, and existing content in those files
 outside the markers is never touched.
 
+## Memories
+
+Knowledge from one session, available in the next — no matter which CLI is on
+either end:
+
+```sh
+# inside any wrapped CLI session, the model (or you) can run:
+llm-contexter memory save staging-db --desc "staging Postgres is on port 5433" <<'EOF'
+The staging Postgres database listens on 5433, not the default 5432.
+EOF
+# → saved to the store, index re-synced into claude/codex/grok immediately
+```
+
+A built-in `memory` skill (synced like any other skill, `/memory` in codex)
+teaches every model the commands, and the one-line index in each tool's rules
+file tells it what's there. Sessions launched through the wrapper also get
+their raw transcript captured to `memories/sessions/` on exit, for future
+distillation. Full reference: [docs/memories.md](docs/memories.md).
+
 ## Docs
 
 - [docs/architecture.md](docs/architecture.md) — current design and how to add a tool adapter
-- [docs/context-and-delegation.md](docs/context-and-delegation.md) — future design: context retention and delegating tasks to different models/providers
+- [docs/memories.md](docs/memories.md) — memories: cross-CLI knowledge retention and session capture
+- [docs/context-and-delegation.md](docs/context-and-delegation.md) — original design doc for context retention and delegation (both since shipped, see status notes)
