@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using LlmContexter.Store;
 
 namespace LlmContexter.Adapters;
@@ -37,6 +38,14 @@ public sealed class CodexAdapter : ToolAdapter
         if (!Directory.Exists(root)) return Enumerable.Empty<string>();
         return Directory.GetFiles(root, "*.jsonl", SearchOption.AllDirectories)
             .Where(f => File.GetLastWriteTimeUtc(f) >= sinceUtc);
+    }
+
+    // Rollout filenames embed the thread id: rollout-<timestamp>-<uuid>.jsonl.
+    public override string? TryExtractSessionId(string transcriptPath)
+    {
+        var match = Regex.Match(Path.GetFileNameWithoutExtension(transcriptPath),
+            "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
+        return match.Success ? match.Value : null;
     }
 
     public override int ImportSkills()

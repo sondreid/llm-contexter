@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using LlmContexter.Agents.Runners;
+using LlmContexter.Store;
 
 namespace LlmContexter.Agents;
 
@@ -13,6 +14,7 @@ public static class AgentsCommand
 {
     private const string SessionEnv = "LLM_CONTEXTER_SESSION";
     private const string DepthEnv = "LLM_CONTEXTER_DEPTH";
+    private const string RegistryEnv = "LLM_CONTEXTER_REGISTRY_SESSION";
     private static readonly string[] ValidTiers = { "small", "medium", "large" };
 
     public static int Run(string[] rest)
@@ -47,8 +49,9 @@ public static class AgentsCommand
         Console.WriteLine($"[agents] tier: {tier} -> {modelRef.Tool}:{modelRef.Model}");
 
         var id = db.Insert(parentId: null, depth: 0, role: "base", tier, modelRef.Tool, modelRef.Model, prompt);
+        var registryId = MirrorStart("agent-base", parent: null, modelRef);
         var result = Execute(db, id, modelRef, WithDelegationNote(prompt, depth: 1, config), systemPrompt: null,
-            childDepth: 1, quiet: false);
+            childDepth: 1, quiet: false, registryId);
 
         Console.WriteLine($"[agents] session {id} {(result.ExitCode == 0 ? "done" : $"failed (exit {result.ExitCode})")}"
             + (result.ToolSessionId is null ? "" : $" — resume with: llm-contexter agents resume {id}"));
@@ -137,10 +140,11 @@ public static class AgentsCommand
 
         var modelRef = config.Tier(tier);
         var id = db.Insert(parentId, depth, role: "sub", tier, modelRef.Tool, modelRef.Model, prompt);
+        var registryId = MirrorStart("agent-sub", Environment.GetEnvironmentVariable(RegistryEnv), modelRef);
         Console.Error.WriteLine($"[agents] sub-session {id} ({tier} -> {modelRef.Tool}:{modelRef.Model})");
 
         var result = Execute(db, id, modelRef, WithDelegationNote(prompt, depth + 1, config), systemPrompt: null,
-            childDepth: depth + 1, quiet: true);
+            childDepth: depth + 1, quiet: true, registryId);
 
         // stdout is the calling model's command output: result only.
         if (result.Denials > 0)
@@ -153,13 +157,17 @@ public static class AgentsCommand
     // ---- shared execution ----
 
     private static RunResult Execute(AgentsDb db, long id, ModelRef modelRef, string prompt,
-        string? systemPrompt, int childDepth, bool quiet)
+        string? systemPrompt, int childDepth, bool quiet, string? registryId)
     {
         var env = new Dictionary<string, string>
         {
             [SessionEnv] = id.ToString(),
             [DepthEnv] = childDepth.ToString(),
         };
+        if (registryId is not null)
+        {
+            env[RegistryEnv] = registryId;
+        }
 
         try
         {
@@ -169,14 +177,76 @@ public static class AgentsCommand
                 db.SetToolSessionId(id, result.ToolSessionId);
             // kill marks the row first, then kills the process; don't overwrite it.
             if (db.Get(id)?.Status == "killed")
+            {
+                MirrorComplete(registryId, "killed", result.ToolSessionId);
                 return result;
-            db.Complete(id, result.ExitCode == 0 ? "done" : "failed", result.ExitCode, result.FinalResult, result.DenialDetails);
+            }
+            var status = result.ExitCode == 0 ? "done" : "failed";
+            db.Complete(id, status, result.ExitCode, result.FinalResult, result.DenialDetails);
+            MirrorComplete(registryId, status, result.ToolSessionId);
             return result;
         }
         catch (ContexterError)
         {
             db.Complete(id, "failed", null, null);
+            MirrorComplete(registryId, "failed", null);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Best-effort mirror of an agent run into the unified session registry
+    /// (plain JSON, no SQLite) so it shows up in `sessions list`. The agents'
+    /// own SQLite tree stays authoritative for agents mode.
+    /// </summary>
+    private static string? MirrorStart(string kind, string? parent, ModelRef modelRef)
+    {
+        try
+        {
+            var session = new Session(
+                Id: SessionStore.NewId(),
+                Tool: modelRef.Tool,
+                NativeSessionId: null,
+                Kind: kind,
+                Parent: parent,
+                Model: modelRef.Model,
+                Cwd: Directory.GetCurrentDirectory(),
+                Project: null,
+                Status: "running",
+                CreatedUtc: DateTime.UtcNow,
+                EndedUtc: null,
+                TranscriptPath: null);
+            new SessionStore().Save(session);
+            return session.Id;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static void MirrorComplete(string? registryId, string status, string? nativeSessionId)
+    {
+        if (registryId is null)
+        {
+            return;
+        }
+        try
+        {
+            var store = new SessionStore();
+            if (store.Get(registryId) is { } session)
+            {
+                store.Save(session with
+                {
+                    Status = status,
+                    NativeSessionId = nativeSessionId ?? session.NativeSessionId,
+                    EndedUtc = DateTime.UtcNow,
+                });
+            }
+        }
+        catch (Exception)
+        {
+            // registry stays best-effort; the SQLite row already has the truth
         }
     }
 

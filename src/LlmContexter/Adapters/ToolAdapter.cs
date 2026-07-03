@@ -49,6 +49,18 @@ public abstract class ToolAdapter
     public virtual IEnumerable<string> FindSessionTranscripts(string cwd, DateTime sinceUtc) =>
         Enumerable.Empty<string>();
 
+    /// <summary>
+    /// The tool's native session id, read from a transcript path this adapter
+    /// produced — used for native resume. Default: unknown (replay only).
+    /// </summary>
+    public virtual string? TryExtractSessionId(string transcriptPath) => null;
+
+    /// <summary>
+    /// Argv (after <see cref="Executable"/>) that opens the tool interactively
+    /// with an initial prompt — used for transcript replay.
+    /// </summary>
+    public virtual string[] ReplayArgs(string primer) => new[] { primer };
+
     protected static List<string> CopyTree(string sourceDir, string targetDir)
     {
         var written = new List<string>();

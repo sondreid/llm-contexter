@@ -43,6 +43,10 @@ public sealed class ClaudeAdapter : ToolAdapter
             .Where(f => File.GetLastWriteTimeUtc(f) >= sinceUtc);
     }
 
+    // The transcript filename is the session id (<session-id>.jsonl).
+    public override string? TryExtractSessionId(string transcriptPath) =>
+        Path.GetFileNameWithoutExtension(transcriptPath);
+
     public override int ImportSkills()
     {
         if (!Directory.Exists(SkillsRoot)) return 0;

@@ -11,8 +11,11 @@ namespace LlmContexter.Memories;
 /// </summary>
 public static class SessionCapture
 {
-    public static void Capture(ToolAdapter adapter, string cwd, DateTime sinceUtc, int exitCode)
+    public sealed record CapturedTranscript(string NativePath, string StoredPath);
+
+    public static IReadOnlyList<CapturedTranscript> Capture(ToolAdapter adapter, string cwd, DateTime sinceUtc, int exitCode)
     {
+        var captured = new List<CapturedTranscript>();
         try
         {
             foreach (var native in adapter.FindSessionTranscripts(cwd, sinceUtc))
@@ -20,7 +23,8 @@ public static class SessionCapture
                 var id = Path.GetFileNameWithoutExtension(native);
                 var dir = Path.Combine(Paths.MemorySessionsDir, adapter.Name, id);
                 Directory.CreateDirectory(dir);
-                File.Copy(native, Path.Combine(dir, "transcript" + Path.GetExtension(native)), overwrite: true);
+                var stored = Path.Combine(dir, "transcript" + Path.GetExtension(native));
+                File.Copy(native, stored, overwrite: true);
                 File.WriteAllText(Path.Combine(dir, "meta.json"), JsonSerializer.Serialize(new SessionMeta
                 {
                     Tool = adapter.Name,
@@ -29,6 +33,7 @@ public static class SessionCapture
                     ExitCode = exitCode,
                     CapturedUtc = DateTime.UtcNow,
                 }, MetaOptions));
+                captured.Add(new CapturedTranscript(native, stored));
                 Console.Error.WriteLine($"[memory] captured session {adapter.Name}/{id}");
             }
         }
@@ -36,6 +41,7 @@ public static class SessionCapture
         {
             Console.Error.WriteLine($"warning: session capture failed ({e.Message}) — the CLI itself was unaffected");
         }
+        return captured;
     }
 
     public sealed class SessionMeta

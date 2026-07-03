@@ -35,6 +35,7 @@ public static class Program
                 "skills" => CmdSkills(rest),
                 "project" => CmdProject(rest),
                 "memory" or "memories" => Memories.MemoryCommand.Run(rest, Adapters),
+                "sessions" => Sessions.SessionCommand.Run(rest, Adapters),
                 "agents" => Agents.AgentsCommand.Run(rest),
                 "status" => CmdStatus(),
                 _ => CmdLaunch(args[0], rest),
@@ -66,6 +67,8 @@ public static class Program
               llm-contexter memory list|search <q>|show <name>   recall cross-CLI memories
               llm-contexter memory save <name> [--desc <d>] [--project <repo>]   body on stdin; syncs all tools
               llm-contexter memory rm <name>|path|sessions list|sessions prune
+              llm-contexter sessions list      every tracked session (launches and agents), newest first
+              llm-contexter sessions show <id>|resume <id> [--tool <tool>]   native resume, else transcript replay
               llm-contexter agents "<prompt>"  route task to a small/medium/large model, tracked in sqlite
               llm-contexter agents list|show <id>|resume <id>|kill <id>
               llm-contexter status             store + per-tool overview
@@ -114,12 +117,47 @@ public static class Program
             using var process = Process.Start(psi)
                 ?? throw new ContexterError($"failed to start '{adapter.Executable}'");
             process.WaitForExit();
-            Memories.SessionCapture.Capture(adapter, Directory.GetCurrentDirectory(), startUtc, process.ExitCode);
+            var cwd = Directory.GetCurrentDirectory();
+            var captured = Memories.SessionCapture.Capture(adapter, cwd, startUtc, process.ExitCode);
+            RecordLaunchSession(adapter, cwd, projectName, startUtc, process.ExitCode, captured);
             return process.ExitCode;
         }
         catch (Win32Exception)
         {
             throw new ContexterError($"'{adapter.Executable}' not found on PATH — is {adapter.Name} installed?");
+        }
+    }
+
+    /// <summary>
+    /// Registers the finished launch in the unified session registry. Plain JSON
+    /// only (Invariant #4) and strictly best-effort after exec (Invariant #6):
+    /// never throws, never changes the launch exit code.
+    /// </summary>
+    private static void RecordLaunchSession(ToolAdapter adapter, string cwd, string? project,
+        DateTime startUtc, int exitCode, IReadOnlyList<Memories.SessionCapture.CapturedTranscript> captured)
+    {
+        try
+        {
+            var primary = captured
+                .OrderByDescending(c => File.GetLastWriteTimeUtc(c.StoredPath))
+                .FirstOrDefault();
+            new SessionStore().Save(new Session(
+                Id: SessionStore.NewId(),
+                Tool: adapter.Name,
+                NativeSessionId: primary is null ? null : adapter.TryExtractSessionId(primary.NativePath),
+                Kind: "launch",
+                Parent: null,
+                Model: null,
+                Cwd: cwd,
+                Project: project,
+                Status: exitCode == 0 ? "done" : "failed",
+                CreatedUtc: startUtc,
+                EndedUtc: DateTime.UtcNow,
+                TranscriptPath: primary?.StoredPath));
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine($"warning: session registry write failed ({e.Message}) — the CLI itself was unaffected");
         }
     }
 
