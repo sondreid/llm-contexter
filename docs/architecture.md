@@ -112,7 +112,7 @@ injection, no prompt stuffing.
 
 ## Why a plain console app (and where ASP.NET Core might fit)
 
-The POC is a dependency-free .NET 8 console app: everything it does is local
+The POC is a dependency-free .NET 10 console app: everything it does is local
 file manipulation plus one child process, and startup latency matters because it
 sits in front of every CLI launch.
 
