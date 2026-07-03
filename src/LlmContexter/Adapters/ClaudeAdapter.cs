@@ -12,6 +12,11 @@ public sealed class ClaudeAdapter : ToolAdapter
     public override string Name => "claude";
     public override string RulesFile => Path.Combine(Paths.Home, ".claude", "CLAUDE.md");
 
+    // Claude reads both ./CLAUDE.md and ./.claude/CLAUDE.md; we target the latter
+    // and strip our block from the former so project rules aren't loaded twice.
+    public override string ProjectRulesRelativePath => Path.Combine(".claude", "CLAUDE.md");
+    public override IReadOnlyList<string> ProjectRulesLegacyPaths => new[] { "CLAUDE.md" };
+
     private static string SkillsRoot => Path.Combine(Paths.Home, ".claude", "skills");
     public override string? PrunableSkillsRoot => SkillsRoot;
 

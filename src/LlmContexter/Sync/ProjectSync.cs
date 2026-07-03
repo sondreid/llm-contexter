@@ -1,3 +1,4 @@
+using LlmContexter.Adapters;
 using LlmContexter.Store;
 
 namespace LlmContexter.Sync;
@@ -7,70 +8,169 @@ namespace LlmContexter.Sync;
 /// PROJECT.md becomes a managed block in each tool's project-level file;
 /// docs/ is copied to .claude/docs/ and indexed from the block.
 ///
-/// Per-tool project conventions (verified against each tool's docs):
-///   claude  reads CLAUDE.md at the repo root
-///   codex   reads AGENTS.md at the repo root
-///   grok    reads .grok/GROK.md in the repo root
+/// The override safeguard fires only when the repo has been changed behind our
+/// back: the on-disk content differs from what we last wrote (recorded per path
+/// in the project manifest), or a block/doc is present that we never wrote. A
+/// routine store update is not a divergence — the on-disk copy still matches our
+/// last write until we overwrite it, so those apply silently. On divergence the
+/// user is asked to confirm; a non-interactive session skips the write with a
+/// warning (Invariant #5), and <paramref name="force"/> overrides.
+///
+/// Per-tool project entrypoints come from each adapter's
+/// <see cref="ToolAdapter.ProjectRulesRelativePath"/>.
 /// </summary>
 public static class ProjectSync
 {
-    public static void Sync(Project project, string repoRoot)
+    public static void Sync(Project project, string repoRoot, IReadOnlyList<ToolAdapter> tools, bool force)
     {
         var content = File.ReadAllText(project.ProjectFile).Trim();
         if (content.Length == 0)
             throw new ContexterError($"{project.ProjectFile} is empty — nothing to sync");
 
-        var written = CopyDocs(project, repoRoot, out var docIndex);
-        if (docIndex.Count > 0)
+        var docs = PlanDocs(project, repoRoot);
+        if (docs.Count > 0)
             content += "\n\n## Project docs\n" +
-                string.Join('\n', docIndex.Select(p => $"- {p}"));
+                string.Join('\n', docs.Select(d => $"- {d.IndexEntry}"));
 
-        foreach (var relative in new[] { "CLAUDE.md", "AGENTS.md", Path.Combine(".grok", "GROK.md") })
+        var state = SyncState.Load($"project-{project.Name}");
+
+        var divergences = FindDivergences(repoRoot, tools, content, docs, state);
+        if (!ConfirmOverride(project, divergences, force))
         {
-            var target = Path.Combine(repoRoot, relative);
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            var existing = File.Exists(target) ? File.ReadAllText(target) : null;
-            var updated = ManagedBlock.Upsert(existing, content);
-            if (updated == existing)
-            {
-                Console.WriteLine($"[{project.Name}] {relative} up to date");
-                continue;
-            }
-            File.WriteAllText(target, updated);
-            Console.WriteLine($"[{project.Name}] docs -> {relative}");
+            Console.Error.WriteLine($"[{project.Name}] skipped — repo left unchanged");
+            return;
         }
 
-        CleanupStale(project, written, Path.Combine(repoRoot, ".claude", "docs"));
+        var blockHash = SyncState.Hash(content.Trim());
+        var written = CopyDocs(project, docs);
+        foreach (var doc in docs)
+            state.Hashes[doc.Target] = SyncState.Hash(File.ReadAllText(doc.Source));
+        foreach (var tool in tools)
+        {
+            WriteRulesBlock(project, repoRoot, tool, content);
+            state.Hashes[Path.Combine(repoRoot, tool.ProjectRulesRelativePath)] = blockHash;
+        }
+
+        CleanupStale(project, written, state, Path.Combine(repoRoot, ".claude", "docs"));
     }
 
-    private static List<string> CopyDocs(Project project, string repoRoot, out List<string> docIndex)
+    private sealed record DocCopy(string Source, string Target, string IndexEntry);
+
+    private static List<DocCopy> PlanDocs(Project project, string repoRoot)
     {
-        var written = new List<string>();
-        docIndex = new List<string>();
-        if (!Directory.Exists(project.DocsDir)) return written;
+        var copies = new List<DocCopy>();
+        if (!Directory.Exists(project.DocsDir)) return copies;
 
         foreach (var source in Directory.GetFiles(project.DocsDir, "*", SearchOption.AllDirectories))
         {
             var relative = Path.GetRelativePath(project.DocsDir, source);
             var target = Path.Combine(repoRoot, ".claude", "docs", relative);
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(source, target, overwrite: true);
-            written.Add(target);
-            docIndex.Add(".claude/docs/" + relative.Replace(Path.DirectorySeparatorChar, '/'));
+            var index = ".claude/docs/" + relative.Replace(Path.DirectorySeparatorChar, '/');
+            copies.Add(new DocCopy(source, target, index));
+        }
+        return copies;
+    }
+
+    /// <summary>
+    /// Targets we would overwrite whose on-disk content differs from what we last
+    /// wrote there (or was never written by us). A missing target is a fresh
+    /// write, not an override, and never counts. A store-only change does not
+    /// count either: the on-disk copy still matches our recorded hash.
+    /// </summary>
+    private static List<string> FindDivergences(
+        string repoRoot, IReadOnlyList<ToolAdapter> tools, string block, List<DocCopy> docs, SyncState state)
+    {
+        var divergences = new List<string>();
+
+        foreach (var doc in docs)
+        {
+            if (!File.Exists(doc.Target)) continue;
+            if (SyncState.Hash(File.ReadAllText(doc.Target)) != state.Hashes.GetValueOrDefault(doc.Target))
+                divergences.Add(doc.IndexEntry);
+        }
+
+        foreach (var tool in tools)
+        {
+            var target = Path.Combine(repoRoot, tool.ProjectRulesRelativePath);
+            if (!File.Exists(target)) continue;
+            var existing = ManagedBlock.Extract(File.ReadAllText(target));
+            if (existing is null) continue;
+            if (SyncState.Hash(existing) != state.Hashes.GetValueOrDefault(target))
+                divergences.Add(tool.ProjectRulesRelativePath);
+        }
+        return divergences;
+    }
+
+    private static bool ConfirmOverride(Project project, List<string> divergences, bool force) =>
+        OverridePrompt.Confirm(
+            $"[{project.Name}] {divergences.Count} item(s) in this repo were changed since the last sync and would be overwritten:",
+            divergences, force);
+
+    private static void WriteRulesBlock(Project project, string repoRoot, ToolAdapter tool, string content)
+    {
+        StripLegacyBlocks(project, repoRoot, tool);
+
+        var target = Path.Combine(repoRoot, tool.ProjectRulesRelativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        var existing = File.Exists(target) ? File.ReadAllText(target) : null;
+        var updated = ManagedBlock.Upsert(existing, content);
+        if (updated == existing)
+        {
+            Console.WriteLine($"[{project.Name}] {tool.ProjectRulesRelativePath} up to date");
+            return;
+        }
+        File.WriteAllText(target, updated);
+        Console.WriteLine($"[{project.Name}] docs -> {tool.ProjectRulesRelativePath}");
+    }
+
+    /// <summary>
+    /// Remove our managed block from any entrypoint the tool has moved away from,
+    /// so the tool doesn't load the block twice. Files that consist solely of our
+    /// block (i.e. we wrote them entirely) are deleted; anything the user added
+    /// outside the markers is preserved.
+    /// </summary>
+    private static void StripLegacyBlocks(Project project, string repoRoot, ToolAdapter tool)
+    {
+        foreach (var legacy in tool.ProjectRulesLegacyPaths)
+        {
+            var target = Path.Combine(repoRoot, legacy);
+            if (!File.Exists(target)) continue;
+            var text = File.ReadAllText(target);
+            if (ManagedBlock.Extract(text) is null) continue;
+
+            var remainder = ManagedBlock.Strip(text).Trim();
+            if (remainder.Length == 0)
+                File.Delete(target);
+            else
+                File.WriteAllText(target, remainder + "\n");
+            Console.WriteLine($"[{project.Name}] removed legacy block from {legacy}");
+        }
+    }
+
+    private static List<string> CopyDocs(Project project, List<DocCopy> docs)
+    {
+        var written = new List<string>();
+        foreach (var doc in docs)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(doc.Target)!);
+            File.Copy(doc.Source, doc.Target, overwrite: true);
+            written.Add(doc.Target);
         }
         if (written.Count > 0)
             Console.WriteLine($"[{project.Name}] {written.Count} doc file(s) -> .claude/docs/");
         return written;
     }
 
-    private static void CleanupStale(Project project, List<string> written, string docsRoot)
+    private static void CleanupStale(Project project, List<string> written, SyncState state, string docsRoot)
     {
         // Manifest is per project; doc copies are the only files we own in the
         // repo (the per-tool files are only ever touched inside the managed block).
-        var state = SyncState.Load($"project-{project.Name}");
         var stale = state.Files.Except(written).Where(File.Exists).ToList();
         foreach (var file in stale)
+        {
             File.Delete(file);
+            state.Hashes.Remove(file);
+        }
         if (stale.Count > 0)
         {
             Console.WriteLine($"[{project.Name}] removed {stale.Count} stale doc file(s)");

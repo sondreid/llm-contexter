@@ -81,10 +81,34 @@ path (path on stdout, chatter on stderr, so `$EDITOR (llm-contexter project x)`
 works). `llm-contexter project <name> sync`, run anywhere inside a repo, walks
 up to the git root and writes:
 
-- `PROJECT.md` as a managed block into the project-level file each tool reads:
-  `CLAUDE.md` (claude), `AGENTS.md` (codex), `.grok/GROK.md` (grok)
+- `PROJECT.md` as a managed block into the project-level file each tool reads,
+  from each adapter's `ProjectRulesRelativePath`: `.claude/CLAUDE.md` (claude),
+  `AGENTS.md` (codex), `.grok/GROK.md` (grok). For claude, a stale block in the
+  legacy repo-root `CLAUDE.md` is stripped so the block isn't loaded twice.
 - `docs/*` into the repo's `.claude/docs/`, with an index appended to the
   managed block so codex/grok (which have no project docs dir) can find them
+
+The same materialization runs at launch when you pass `project=<name>`:
+`llm-contexter claude project=<name>` loads that project into the repo (for the
+launched tool only), then execs the tool. The `project=` token is consumed by
+the wrapper, never forwarded (Invariant #3).
+
+**Override safeguard.** Before overwriting content that already *diverges* from
+the store (an existing managed block, or a doc copy with different content), the
+user is asked to confirm. In a non-interactive session the divergent write is
+skipped with a warning (Invariant #5); `project <name> sync --force` (or
+`--yes`) overrides without asking. Identical or new content is written silently.
+Divergence is judged against **what we last wrote** (a SHA-256 per path in the
+manifest), not against the new content, so a routine store update is not a
+divergence — only a repo edited behind our back is (`Sync/OverridePrompt.cs`).
+
+**Reverse: `project <name> import`** (`Sync/ProjectImport.cs`) pulls a repo's
+docs back into the store. It reads the repo's entrypoint (managed block
+stripped, so a hand-authored file is adopted whole) into `PROJECT.md`, copies
+`.claude/docs/*` into the store, and then *adopts* the repo entrypoint by
+wrapping it in a managed block so a later sync manages it in place instead of
+duplicating it — mirroring how `import <tool>` adopts a rules file. It requires
+a `.git` and protects differing store files with the same override safeguard.
 
 Doc copies are tracked in `state/project-<name>.manifest.json` for stale-file
 cleanup, same mechanism as skills. Note: unlike skills sync, this writes into a
@@ -141,7 +165,9 @@ src/LlmContexter/
 │   ├── ManagedBlock.cs     # marker upsert/strip/extract
 │   ├── SyncEngine.cs       # rules + skills sync orchestration
 │   ├── ProjectSync.cs      # project docs -> repo sync
-│   └── SyncState.cs        # per-tool manifest for stale-file cleanup
+│   ├── ProjectImport.cs    # repo -> store import (reverse of ProjectSync)
+│   ├── OverridePrompt.cs   # shared override safeguard (sync + import)
+│   └── SyncState.cs        # per-tool manifest + last-written hashes
 └── Adapters/
     ├── ToolAdapter.cs      # extension point
     ├── ClaudeAdapter.cs

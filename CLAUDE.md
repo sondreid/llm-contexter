@@ -24,7 +24,7 @@ in [.claude/docs/testing.md](.claude/docs/testing.md).
 
 - `src/LlmContexter/Program.cs` — command dispatch (`sync`, `import`, `rules`, `skills`, `project`, `memory`, `status`, fallback = launch tool)
 - `src/LlmContexter/Store/` — canonical store CRUD (`userrules.md`, `skills/<name>/SKILL.md`, `projects/<name>/`, `memories/<name>.md`)
-- `src/LlmContexter/Sync/` — managed-block upsert, sync engine, project→repo sync, per-tool manifests
+- `src/LlmContexter/Sync/` — managed-block upsert, sync engine, project→repo sync + repo→store import, override safeguard, per-tool manifests
 - `src/LlmContexter/Adapters/` — one `ToolAdapter` subclass per wrapped CLI
 - `src/LlmContexter/Agents/` — agents mode: config, SQLite session tracking, per-CLI headless runners
 - `src/LlmContexter/Memories/` — memory CLI, built-in memory skill, post-launch session capture

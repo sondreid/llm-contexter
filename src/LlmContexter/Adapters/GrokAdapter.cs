@@ -10,6 +10,7 @@ public sealed class GrokAdapter : ToolAdapter
 {
     public override string Name => "grok";
     public override string RulesFile => Path.Combine(Paths.Home, ".grok", "GROK.md");
+    public override string ProjectRulesRelativePath => Path.Combine(".grok", "GROK.md");
 
     public override bool SupportsSkills => false;
 

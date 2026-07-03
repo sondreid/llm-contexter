@@ -54,12 +54,14 @@ public static class Program
 
             usage:
               llm-contexter <tool> [args...]   sync rules+skills for <tool>, then launch it
+              llm-contexter <tool> project=<name> [args...]   also load <name>'s docs into this repo, then launch
               llm-contexter sync [tool]        sync one tool, or all tools
               llm-contexter import <tool>      pull <tool>'s existing rules/skills into the store
               llm-contexter rules show|edit|path
               llm-contexter skills list|new <name>
               llm-contexter project <name>     create project doc set if new; print its store path
-              llm-contexter project <name> sync   write project docs into the repo you're in
+              llm-contexter project <name> sync [--force]   write project docs into the repo you're in
+              llm-contexter project <name> import [--force]   pull the repo's project docs into the store (repo -> store)
               llm-contexter project list
               llm-contexter memory list|search <q>|show <name>   recall cross-CLI memories
               llm-contexter memory save <name> [--desc <d>] [--project <repo>]   body on stdin; syncs all tools
@@ -87,8 +89,19 @@ public static class Program
         var adapter = ResolveTool(tool);
         SyncEngine.Sync(adapter, Store);
 
+        // `project=<name>` is a wrapper arg (consumed, never forwarded to the tool):
+        // materialize that project into the current repo before launch. Interactive
+        // only, so its override prompt can't block a headless session (Invariant #5).
+        var (projectName, forwardArgs) = ExtractProjectArg(toolArgs);
+        if (projectName is not null)
+        {
+            var project = new ProjectStore().Get(projectName)
+                ?? throw new ContexterError($"unknown project '{projectName}' — create it first with 'llm-contexter project {projectName}'");
+            ProjectSync.Sync(project, FindRepoRoot(Directory.GetCurrentDirectory()), new[] { adapter }, force: false);
+        }
+
         var psi = new ProcessStartInfo(adapter.Executable) { UseShellExecute = false };
-        foreach (var a in toolArgs)
+        foreach (var a in forwardArgs)
             psi.ArgumentList.Add(a);
 
         // Let Ctrl+C reach the child without killing the wrapper mid-wait.
@@ -204,13 +217,28 @@ public static class Program
         }
     }
 
+    /// <summary>Pulls the wrapper-only `project=<name>` arg out of the launch args, leaving the rest to forward.</summary>
+    private static (string? Project, string[] Args) ExtractProjectArg(string[] args)
+    {
+        string? project = null;
+        var rest = new List<string>();
+        foreach (var a in args)
+        {
+            if (a.StartsWith("project=", StringComparison.Ordinal))
+                project = a["project=".Length..];
+            else
+                rest.Add(a);
+        }
+        return (project, rest.ToArray());
+    }
+
     private static int CmdProject(string[] rest)
     {
         var store = new ProjectStore();
         switch (rest.ElementAtOrDefault(0))
         {
             case null:
-                throw new ContexterError("usage: llm-contexter project <name> [sync] | project list");
+                throw new ContexterError("usage: llm-contexter project <name> [sync [--force]] | project list");
 
             case "list":
                 var projects = store.List();
@@ -223,7 +251,13 @@ public static class Program
             case var name when rest.ElementAtOrDefault(1) == "sync":
                 var project = store.Get(name)
                     ?? throw new ContexterError($"unknown project '{name}' — create it first with 'llm-contexter project {name}'");
-                ProjectSync.Sync(project, FindRepoRoot(Directory.GetCurrentDirectory()));
+                var force = rest.Skip(2).Any(a => a is "--force" or "--yes");
+                ProjectSync.Sync(project, FindRepoRoot(Directory.GetCurrentDirectory()), Adapters, force);
+                return 0;
+
+            case var name when rest.ElementAtOrDefault(1) == "import":
+                var importForce = rest.Skip(2).Any(a => a is "--force" or "--yes");
+                ProjectImport.Import(name, FindRepoRoot(Directory.GetCurrentDirectory(), requireGit: true), Adapters, importForce);
                 return 0;
 
             case var name when rest.Length == 1:
@@ -243,13 +277,15 @@ public static class Program
     }
 
     /// <summary>Walk up from cwd to the enclosing git root, matching how the wrapped tools discover project docs.</summary>
-    private static string FindRepoRoot(string cwd)
+    private static string FindRepoRoot(string cwd, bool requireGit = false)
     {
         for (var dir = new DirectoryInfo(cwd); dir is not null; dir = dir.Parent)
         {
             if (Directory.Exists(Path.Combine(dir.FullName, ".git")) || File.Exists(Path.Combine(dir.FullName, ".git")))
                 return dir.FullName;
         }
+        if (requireGit)
+            throw new ContexterError($"not inside a git repository (no .git found above {cwd}) — 'project import' must run inside the repo");
         Console.Error.WriteLine($"warning: no .git found above {cwd} — syncing into the current directory");
         return cwd;
     }

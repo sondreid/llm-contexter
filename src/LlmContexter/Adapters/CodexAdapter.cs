@@ -12,6 +12,7 @@ public sealed class CodexAdapter : ToolAdapter
 {
     public override string Name => "codex";
     public override string RulesFile => Path.Combine(Paths.Home, ".codex", "AGENTS.md");
+    public override string ProjectRulesRelativePath => "AGENTS.md";
 
     private static string PromptsDir => Path.Combine(Paths.Home, ".codex", "prompts");
 

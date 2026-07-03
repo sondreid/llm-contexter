@@ -14,6 +14,18 @@ public abstract class ToolAdapter
     /// <summary>The tool's native global rules file (e.g. ~/.claude/CLAUDE.md).</summary>
     public abstract string RulesFile { get; }
 
+    /// <summary>
+    /// Repo-relative file where this tool reads project-level rules. Project sync
+    /// writes its managed block here (distinct from the global <see cref="RulesFile"/>).
+    /// </summary>
+    public abstract string ProjectRulesRelativePath { get; }
+
+    /// <summary>
+    /// Repo-relative entrypoints this tool used to read from. Their managed block
+    /// is stripped on sync so a moved entrypoint is not loaded twice.
+    /// </summary>
+    public virtual IReadOnlyList<string> ProjectRulesLegacyPaths => Array.Empty<string>();
+
     /// <summary>True if this adapter can materialize skills for the tool.</summary>
     public virtual bool SupportsSkills => true;
 

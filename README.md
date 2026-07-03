@@ -73,6 +73,7 @@ llm-contexter codex --model gpt-5
 | `llm-contexter skills list\|new <name>` | Manage canonical skills |
 | `llm-contexter project <name>` | Create a project doc set (first time) and print its store path — open it in your editor |
 | `llm-contexter project <name> sync` | Run inside a repo: write the project docs into that repo's tool files |
+| `llm-contexter project <name> import` | Run inside a repo: pull that repo's project docs back into the store (repo → store) |
 | `llm-contexter project list` | List project doc sets |
 | `llm-contexter memory list\|search <q>\|show <name>` | Recall cross-CLI memories ([docs](docs/memories.md)) |
 | `llm-contexter memory save <name> --desc <d>` | Save a memory (body on stdin) and push the index to every tool |
@@ -131,17 +132,31 @@ Per-repo instructions work the same way, kept under `projects/<name>/` in the
 store:
 
 ```sh
-code (llm-contexter project myapp)   # first call creates it, every call prints the path
+code (llm-contexter project myapp)      # first call creates it, every call prints the path
 cd ~/src/myapp
-llm-contexter project myapp sync     # store -> repo
+llm-contexter project myapp sync        # store -> repo
+llm-contexter claude project=myapp      # load it into the repo, then launch claude
+llm-contexter project myapp import      # repo -> store (adopt a repo's docs into the store)
 ```
 
-`PROJECT.md` is injected as a managed block into the repo's `CLAUDE.md`,
+`PROJECT.md` is injected as a managed block into the repo's `.claude/CLAUDE.md`,
 `AGENTS.md` (codex) and `.grok/GROK.md` — the project-level files each tool
 natively reads. Files in `projects/<name>/docs/` are copied to the repo's
-`.claude/docs/` and indexed from the block. Sync finds the git root from
+`.claude/docs/` and indexed from the block. Passing `project=<name>` on launch
+runs the same sync (for the launched tool) before starting it. If the sync would
+overwrite content that already diverges from the store, it asks first —
+non-interactive sessions skip it with a warning; add `--force` to
+`project <name> sync` to override without prompting. Sync finds the git root from
 wherever you run it inside the repo, and existing content in those files
 outside the markers is never touched.
+
+`project <name> import` is the reverse — run inside a repo, it pulls that repo's
+project rules (the entrypoint file, managed block stripped) and `.claude/docs/`
+back into the store, then *adopts* the repo's entrypoint by wrapping it in a
+managed block so future syncs manage it in place. It requires a `.git` (so it
+knows it's a repo) and asks before overwriting store files that already differ
+(`--force` to skip the prompt). Use it to capture docs you authored directly in
+a repo into the canonical project.
 
 ## Memories
 

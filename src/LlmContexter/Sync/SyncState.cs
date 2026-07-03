@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace LlmContexter.Sync;
@@ -10,6 +12,14 @@ namespace LlmContexter.Sync;
 public sealed class SyncState
 {
     public List<string> Files { get; set; } = new();
+
+    /// <summary>
+    /// Absolute path -> SHA-256 of the content we last wrote there. Lets project
+    /// sync tell a routine store update (on-disk content still matches what we
+    /// wrote) from an independent edit (someone changed it behind our back),
+    /// so the override safeguard only fires on the latter. Unused by skill sync.
+    /// </summary>
+    public Dictionary<string, string> Hashes { get; set; } = new();
 
     private static string FileFor(string tool) =>
         Path.Combine(Paths.StateDir, $"{tool}.manifest.json");
@@ -34,4 +44,8 @@ public sealed class SyncState
         File.WriteAllText(FileFor(tool),
             JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
     }
+
+    /// <summary>SHA-256 hex of a string, used to record what we last wrote to a path.</summary>
+    public static string Hash(string content) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
 }
