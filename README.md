@@ -15,7 +15,7 @@ still design-only — see [docs/](docs/).
 
 ## Install
 
-Building requires the .NET 8 SDK. Publish a release build into a directory on
+Building requires the .NET 10 SDK. Publish a release build into a directory on
 your `PATH`:
 
 ```sh

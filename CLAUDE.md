@@ -1,6 +1,6 @@
 # llm-contexter
 
-.NET 8 console app that keeps one canonical set of LLM **userrules**,
+.NET 10 console app that keeps one canonical set of LLM **userrules**,
 **skills**, and **memories** in `~/.llm-contexter/` and syncs them to each
 coding CLI's native config (claude, codex, grok). `llm-contexter <tool> [args]`
 syncs, then launches the real tool with stdio inherited, and captures the
