@@ -1,15 +1,17 @@
 # llm-contexter
 
+A **harness** is a coding CLI you run: Claude Code, Codex, Grok.
+
 One set of **userrules**, **skills**, and **memories**, maintained in one place
-and synced to every coding CLI you use (Claude Code, Codex, Grok). The CLI is a
-thin wrapper: run `llm-contexter claude` and it makes sure claude has your
-latest rules, skills, and memory index before launching it — and captures the
-session transcript when it exits.
+and synced to every harness you use. The CLI is a thin wrapper: run
+`llm-contexter claude` and it makes sure claude has your latest rules, skills,
+and memory index before launching it — and captures the session transcript when
+it exits.
 
 ## Status
 
 POC. Implemented: userrules + skills sync, per-repo project doc sets, agents
-mode ([docs/agents.md](docs/agents.md)), and memories — cross-CLI knowledge
+mode ([docs/agents.md](docs/agents.md)), and memories — cross-harness knowledge
 retention ([docs/memories.md](docs/memories.md)). Transcript distillation is
 still design-only — see [docs/](docs/).
 
@@ -34,6 +36,28 @@ llm-contexter status   # verify
   ```sh
   dotnet publish src/LlmContexter -c Release -o ~/.local/bin
   ```
+- **Upgrading past the harness rename** — one stored key changed name, so
+  records written before the rename stop binding: a session shows a blank
+  harness and silently loses native resume. Rewrite the key rather than
+  deleting the records — the transcripts and native session ids are still
+  good:
+
+  ```sh
+  cp -R ~/.llm-contexter ~/.llm-contexter.bak         # rollback
+  sed -i '' 's/"Tool":/"Harness":/' \
+    ~/.llm-contexter/sessions/*.json \
+    ~/.llm-contexter/memories/sessions/*/*/meta.json
+  rm ~/.llm-contexter/skills/memory/SKILL.md          # reseeds, reworded
+  llm-contexter sync
+  ```
+
+  Idempotent — already-migrated records don't match. On Linux use `sed -i`
+  without the `''`. Only if you already used agents mode: delete
+  `~/.llm-contexter/agents/agents.db` (POC session history) and rename the
+  `"tool"` key to `"harness"` in `agents/config.json`.
+
+  Check it worked with `llm-contexter sessions list` — every row should name a
+  harness, and any session with a native id should read `native`, not `replay`.
 - **No .NET runtime on the target machine?** Publish self-contained instead —
   a single file with the runtime bundled (bigger, but no dependencies):
 
@@ -54,10 +78,10 @@ so reinstalling or updating never loses rules, skills, or projects.
 # Pull your existing Claude rules + skills into the canonical store
 llm-contexter import claude
 
-# Push them to every tool (codex gets them in ~/.codex/AGENTS.md, etc.)
+# Push them to every harness (codex gets them in ~/.codex/AGENTS.md, etc.)
 llm-contexter sync
 
-# From now on, launch tools through the wrapper — it syncs, then execs:
+# From now on, launch harnesses through the wrapper — it syncs, then execs:
 llm-contexter claude
 llm-contexter codex --model gpt-5
 ```
@@ -66,21 +90,26 @@ llm-contexter codex --model gpt-5
 
 | Command | What it does |
 | --- | --- |
-| `llm-contexter <tool> [args...]` | Sync rules + skills for `<tool>`, then launch it with the remaining args |
-| `llm-contexter sync [tool]` | Sync one tool, or all of them |
-| `llm-contexter import <tool>` | Adopt a tool's existing rules/skills into the canonical store |
+| `llm-contexter <harness> [args...]` | Sync rules + skills for `<harness>`, then launch it with the remaining args |
+| `llm-contexter sync [harness]` | Sync one harness, or all of them |
+| `llm-contexter import <harness>` | Adopt a harness's existing rules/skills into the canonical store |
 | `llm-contexter rules show\|edit\|path` | Manage the canonical userrules |
 | `llm-contexter skills list\|new <name>` | Manage canonical skills |
 | `llm-contexter project <name>` | Create a project doc set (first time) and print its store path — open it in your editor |
-| `llm-contexter project <name> sync` | Run inside a repo: write the project docs into that repo's tool files |
+| `llm-contexter project <name> sync` | Run inside a repo: write the project docs into that repo's harness files |
 | `llm-contexter project <name> import` | Run inside a repo: pull that repo's project docs back into the store (repo → store) |
 | `llm-contexter project list` | List project doc sets |
-| `llm-contexter memory list\|search <q>\|show <name>` | Recall cross-CLI memories ([docs](docs/memories.md)) |
-| `llm-contexter memory save <name> --desc <d>` | Save a memory (body on stdin) and push the index to every tool |
+| `llm-contexter memory list\|search <q>\|show <name>` | Recall cross-harness memories ([docs](docs/memories.md)) |
+| `llm-contexter memory save <name> --desc <d>` | Save a memory (body on stdin) and push the index to every harness |
 | `llm-contexter memory sessions list\|prune` | Inspect or clean captured session transcripts |
+| `llm-contexter sessions list [--all]` | Tracked sessions, newest first (20 by default) |
+| `llm-contexter sessions readout <id> [--tail <n>]` | Print another session's conversation as text |
+| `llm-contexter sessions resume <id> [--harness <name>]` | Native resume, else transcript replay into another harness |
+| `llm-contexter sessions handoff <harness>` | Register a briefing for another harness (body on stdin); prints the launch line |
+| `llm-contexter <harness> handoff=last` | Open that harness on the briefing handed to it |
 | `llm-contexter agents "<prompt>"` | Route a task to a small/medium/large model and run it, tracked in SQLite ([docs](docs/agents.md)) |
 | `llm-contexter agents list\|show\|resume\|kill <id>` | Inspect, reopen, or stop agent sessions |
-| `llm-contexter status` | Store overview + per-tool sync state |
+| `llm-contexter status` | Store overview + per-harness sync state |
 
 ## How it works
 
@@ -92,21 +121,23 @@ The canonical store lives in `~/.llm-contexter/`:
 ├── skills/
 │   └── <name>/SKILL.md   # one directory per skill (Claude-style layout)
 ├── memories/
-│   ├── <name>.md         # cross-CLI briefings, indexed into every tool's rules
+│   ├── <name>.md         # cross-harness briefings, indexed into every harness's rules
 │   └── sessions/         # transcripts captured when a wrapped CLI exits
-└── state/                # per-tool sync manifests (managed, don't edit)
+├── sessions/<id>.json    # session registry: every launch and agent run
+├── handoffs/<id>.md      # pending briefings, consumed once on launch
+└── state/                # per-harness sync manifests (managed, don't edit)
 ```
 
-On sync, rules are written into each tool's native global file **between marker
+On sync, rules are written into each harness's native global file **between marker
 comments**, so anything you wrote by hand in those files is preserved:
 
-| Tool | Rules file | Skills target |
+| Harness | Rules file | Skills target |
 | --- | --- | --- |
 | claude | `~/.claude/CLAUDE.md` | `~/.claude/skills/<name>/` (verbatim copy) |
 | codex | `~/.codex/AGENTS.md` | `~/.codex/prompts/<name>.md` (flattened, invoke as `/<name>`) |
 | grok | `~/.grok/GROK.md` | not supported yet |
 
-Skills removed from the store are removed from the tools on the next sync —
+Skills removed from the store are removed from the harnesses on the next sync —
 but only files llm-contexter itself wrote (tracked in `state/`), never yours.
 
 ## Agents mode
@@ -140,10 +171,10 @@ llm-contexter project myapp import      # repo -> store (adopt a repo's docs int
 ```
 
 `PROJECT.md` is injected as a managed block into the repo's `.claude/CLAUDE.md`,
-`AGENTS.md` (codex) and `.grok/GROK.md` — the project-level files each tool
+`AGENTS.md` (codex) and `.grok/GROK.md` — the project-level files each harness
 natively reads. Files in `projects/<name>/docs/` are copied to the repo's
 `.claude/docs/` and indexed from the block. Passing `project=<name>` on launch
-runs the same sync (for the launched tool) before starting it. If the sync would
+runs the same sync (for the launched harness) before starting it. If the sync would
 overwrite content that already diverges from the store, it asks first —
 non-interactive sessions skip it with a warning; add `--force` to
 `project <name> sync` to override without prompting. Sync finds the git root from
@@ -172,13 +203,50 @@ EOF
 ```
 
 A built-in `memory` skill (synced like any other skill, `/memory` in codex)
-teaches every model the commands, and the one-line index in each tool's rules
+teaches every model the commands, and the one-line index in each harness's rules
 file tells it what's there. Sessions launched through the wrapper also get
 their raw transcript captured to `memories/sessions/` on exit, for future
 distillation. Full reference: [docs/memories.md](docs/memories.md).
 
+## Sessions and handoffs
+
+Every launch through the wrapper is a tracked session — registered *before* the
+harness starts, so a session you are currently in has an id (the child gets it
+as `$LLM_CONTEXTER_REGISTRY_SESSION`) and its transcript is captured on exit.
+
+Two things that buys you. **Reading another session:**
+
+```sh
+llm-contexter sessions list
+llm-contexter sessions readout 20260728-1015 --tail 40
+```
+
+A built-in `sessions` skill teaches every harness those commands, so a model can
+pull up what another agent concluded without you copying anything.
+
+**Handing work to another harness.** From inside a session, the model writes a
+briefing — not a transcript dump — and registers it:
+
+```sh
+llm-contexter sessions handoff codex --desc "auth refactor" <<'EOF'
+Mid-way through moving auth onto the new token format. Done: token parsing.
+Open: refresh flow. Avoid touching the legacy adapter.
+EOF
+# → registered handoff 20260728-1432-9f3a (agent briefing -> codex)
+# → launch it with:  llm-contexter codex handoff=last
+```
+
+That command **never launches anything** — an agent cannot usefully spawn an
+interactive TUI from inside a tool call, so it prints the launch line and you
+run it. The briefing stays on disk and the launch prompt points at it rather
+than inlining it, so there is no argv size limit to hit. A handoff is one-shot:
+whichever launch claims it stamps it consumed, so a second terminal can't pick
+up the same one. `sessions handoff list|rm <id>|prune` manage them.
+
+Durable knowledge belongs in a memory; a handoff is for continuing one task.
+
 ## Docs
 
-- [docs/architecture.md](docs/architecture.md) — current design and how to add a tool adapter
-- [docs/memories.md](docs/memories.md) — memories: cross-CLI knowledge retention and session capture
+- [docs/architecture.md](docs/architecture.md) — current design and how to add a harness
+- [docs/memories.md](docs/memories.md) — memories: cross-harness knowledge retention and session capture
 - [docs/context-and-delegation.md](docs/context-and-delegation.md) — original design doc for context retention and delegation (both since shipped, see status notes)

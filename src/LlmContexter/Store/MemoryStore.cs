@@ -16,7 +16,10 @@ public sealed class MemoryStore
 
     public IReadOnlyList<Memory> List()
     {
-        if (!Directory.Exists(Paths.MemoriesDir)) return Array.Empty<Memory>();
+        if (!Directory.Exists(Paths.MemoriesDir))
+        {
+            return Array.Empty<Memory>();
+        }
         return Directory.GetFiles(Paths.MemoriesDir, "*.md")
             .Where(f => !Path.GetFileName(f).Equals("MEMORY.md", StringComparison.Ordinal))
             .OrderBy(f => f, StringComparer.Ordinal)
@@ -37,7 +40,9 @@ public sealed class MemoryStore
     {
         ValidateName(name);
         if (string.IsNullOrWhiteSpace(body))
+        {
             throw new ContexterError("memory body is empty — pass it on stdin or with --file");
+        }
 
         var existing = Get(name);
         description ??= existing?.Description;
@@ -55,7 +60,9 @@ public sealed class MemoryStore
     {
         var file = FileFor(name);
         if (!File.Exists(file))
+        {
             throw new ContexterError($"no memory named '{name}'");
+        }
         File.Delete(file);
         RewriteIndex();
     }
@@ -72,19 +79,22 @@ public sealed class MemoryStore
         memory.Scope == GlobalScope || memory.Scope == $"project:{repoName}";
 
     /// <summary>
-    /// The memories section injected into every tool's managed rules block, or
+    /// The memories section injected into every harness's managed rules block, or
     /// null when there are no memories yet. The rules file is global, so all
     /// scopes are listed; the scope tag tells the model what applies where.
     /// </summary>
     public string? RulesSection()
     {
         var memories = List();
-        if (memories.Count == 0) return null;
+        if (memories.Count == 0)
+        {
+            return null;
+        }
         var lines = memories.Select(m =>
             $"- {m.Name} — {m.Description ?? "(no description)"}{(m.Scope == GlobalScope ? "" : $" [{m.Scope}]")}");
-        return "## Memories (cross-CLI, via llm-contexter)\n\n"
-            + "Distilled knowledge from earlier sessions, shared by all coding CLIs on this\n"
-            + "machine. Read one with `llm-contexter memory show <name>`; discover more with\n"
+        return "## Memories (cross-harness, via llm-contexter)\n\n"
+            + "Distilled knowledge from earlier sessions, shared by every harness (coding\n"
+            + "CLI) on this machine. Read one with `llm-contexter memory show <name>`; discover more with\n"
             + "`llm-contexter memory list` or `memory search \"<query>\"`. Save durable new\n"
             + "findings with `llm-contexter memory save <name> --desc \"<one line>\"` (body on\n"
             + "stdin). Entries tagged [project:<repo>] only apply inside that repo.\n\n"
@@ -109,23 +119,31 @@ public sealed class MemoryStore
         for (var dir = new DirectoryInfo(Directory.GetCurrentDirectory()); dir is not null; dir = dir.Parent)
         {
             if (Directory.Exists(Path.Combine(dir.FullName, ".git")) || File.Exists(Path.Combine(dir.FullName, ".git")))
+            {
                 return dir.Name;
+            }
         }
         return null;
     }
 
     private static string FileFor(string name) => Path.Combine(Paths.MemoriesDir, $"{name}.md");
 
-    private static Memory Load(string file) => new(
-        Path.GetFileNameWithoutExtension(file),
-        file,
-        Markdown.ReadFrontmatterValue(file, "description"),
-        Markdown.ReadFrontmatterValue(file, "scope") ?? GlobalScope,
-        Markdown.ReadFrontmatterValue(file, "created"));
+    private static Memory Load(string file)
+    {
+        var front = Markdown.ReadFrontmatter(file);
+        return new Memory(
+            Path.GetFileNameWithoutExtension(file),
+            file,
+            front.GetValueOrDefault("description"),
+            front.GetValueOrDefault("scope") ?? GlobalScope,
+            front.GetValueOrDefault("created"));
+    }
 
     private static void ValidateName(string name)
     {
         if (!Regex.IsMatch(name, "^[a-z0-9][a-z0-9-]{0,63}$") || name is "memory" or "sessions")
+        {
             throw new ContexterError($"invalid memory name '{name}' — use kebab-case (lowercase letters, digits, dashes)");
+        }
     }
 }

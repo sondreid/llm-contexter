@@ -12,11 +12,15 @@ public static class OverridePrompt
     public static bool Confirm(string lead, IReadOnlyList<string> items, bool force)
     {
         if (items.Count == 0)
+        {
             return true;
+        }
 
         Console.Error.WriteLine(lead);
         foreach (var item in items)
+        {
             Console.Error.WriteLine($"    {item}");
+        }
 
         if (force)
         {

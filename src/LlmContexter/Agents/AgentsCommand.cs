@@ -1,6 +1,7 @@
-using System.ComponentModel;
 using System.Diagnostics;
-using LlmContexter.Agents.Runners;
+using LlmContexter.Harnesses;
+
+
 using LlmContexter.Store;
 
 namespace LlmContexter.Agents;
@@ -20,11 +21,13 @@ public static class AgentsCommand
     public static int Run(string[] rest)
     {
         if (rest.Length == 0)
+        {
             throw new ContexterError("""
                 usage: llm-contexter agents "<prompt>"   route and run a task
                        llm-contexter agents list|show <id>|resume <id>|kill <id>
                        llm-contexter agents spawn --tier small|medium|large "<task>"   (for models)
                 """);
+        }
 
         return rest[0] switch
         {
@@ -46,20 +49,22 @@ public static class AgentsCommand
 
         var tier = RouteTask(config, db, prompt);
         var modelRef = config.Tier(tier);
-        Console.WriteLine($"[agents] tier: {tier} -> {modelRef.Tool}:{modelRef.Model}");
+        Console.WriteLine($"[agents] tier: {tier} -> {modelRef.Harness}:{modelRef.Model}");
 
-        var id = db.Insert(parentId: null, depth: 0, role: "base", tier, modelRef.Tool, modelRef.Model, prompt);
+        var id = db.Insert(parentId: null, depth: 0, role: "base", tier, modelRef.Harness, modelRef.Model, prompt);
         var registryId = MirrorStart("agent-base", parent: null, modelRef);
         var result = Execute(db, id, modelRef, WithDelegationNote(prompt, depth: 1, config), systemPrompt: null,
             childDepth: 1, quiet: false, registryId);
 
         Console.WriteLine($"[agents] session {id} {(result.ExitCode == 0 ? "done" : $"failed (exit {result.ExitCode})")}"
-            + (result.ToolSessionId is null ? "" : $" — resume with: llm-contexter agents resume {id}"));
+            + (result.HarnessSessionId is null ? "" : $" — resume with: llm-contexter agents resume {id}"));
         if (result.Denials > 0)
         {
             Console.WriteLine($"[agents] warning: {result.Denials} tool call(s) were denied — the task may be incomplete:");
             foreach (var denial in result.DenialDetails!)
+            {
                 Console.WriteLine($"[agents]   denied {denial}");
+            }
             Console.WriteLine($"[agents] grant permissions via \"args\" in {Paths.AgentsConfigFile} (see docs/agents.md)");
         }
         return result.ExitCode;
@@ -69,8 +74,8 @@ public static class AgentsCommand
     {
         var starter = config.Starter;
         var systemPrompt = AgentsConfig.LoadStarterPrompt();
-        var id = db.Insert(parentId: null, depth: 0, role: "router", tier: null, starter.Tool, starter.Model, prompt);
-        Console.WriteLine($"[agents] routing via {starter.Tool}:{starter.Model} ...");
+        var id = db.Insert(parentId: null, depth: 0, role: "router", tier: null, starter.Harness, starter.Model, prompt);
+        Console.WriteLine($"[agents] routing via {starter.Harness}:{starter.Model} ...");
 
         // The task is wrapped as data so the router classifies it instead of
         // obeying instructions inside it (e.g. "say exactly ...").
@@ -101,7 +106,7 @@ public static class AgentsCommand
 
     private static string? AskRouter(ModelRef starter, string systemPrompt, string prompt, AgentsDb db, long id)
     {
-        var run = AgentRunner.For(starter.Tool).Run(RunKind.Router, starter.Model, prompt, systemPrompt, starter.Args,
+        var run = Harness.Resolve(starter.Harness).RunHeadless(RunKind.Router, starter.Model, prompt, systemPrompt, starter.Args,
             new Dictionary<string, string>(), pid => db.SetPid(id, pid), quiet: true);
         var answer = run.FinalResult?.Trim().TrimEnd('.', '!').ToLowerInvariant();
         return ValidTiers.Contains(answer) ? answer : null;
@@ -116,41 +121,57 @@ public static class AgentsCommand
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] == "--tier" && i + 1 < args.Length)
+            {
                 tier = args[++i];
+            }
             else
+            {
                 promptParts.Add(args[i]);
+            }
         }
         var prompt = string.Join(' ', promptParts);
         if (tier is null || !ValidTiers.Contains(tier) || prompt.Length == 0)
+        {
             throw new ContexterError("usage: llm-contexter agents spawn --tier small|medium|large \"<task>\"");
+        }
 
         var parentVar = Environment.GetEnvironmentVariable(SessionEnv)
             ?? throw new ContexterError($"agents spawn is for delegation from a running session ({SessionEnv} is not set) — use: llm-contexter agents \"<prompt>\"");
         if (!long.TryParse(parentVar, out var parentId))
+        {
             throw new ContexterError($"invalid {SessionEnv} value '{parentVar}'");
+        }
 
         var depth = int.TryParse(Environment.GetEnvironmentVariable(DepthEnv), out var d) ? d : 1;
         var config = AgentsConfig.LoadOrCreate();
         if (depth > config.MaxDepth)
+        {
             throw new ContexterError($"delegation depth {depth} exceeds maxDepth {config.MaxDepth} — solve this subtask yourself");
+        }
 
         using var db = new AgentsDb();
         if (db.Get(parentId) is null)
+        {
             throw new ContexterError($"parent session {parentId} not found");
+        }
 
         var modelRef = config.Tier(tier);
-        var id = db.Insert(parentId, depth, role: "sub", tier, modelRef.Tool, modelRef.Model, prompt);
+        var id = db.Insert(parentId, depth, role: "sub", tier, modelRef.Harness, modelRef.Model, prompt);
         var registryId = MirrorStart("agent-sub", Environment.GetEnvironmentVariable(RegistryEnv), modelRef);
-        Console.Error.WriteLine($"[agents] sub-session {id} ({tier} -> {modelRef.Tool}:{modelRef.Model})");
+        Console.Error.WriteLine($"[agents] sub-session {id} ({tier} -> {modelRef.Harness}:{modelRef.Model})");
 
         var result = Execute(db, id, modelRef, WithDelegationNote(prompt, depth + 1, config), systemPrompt: null,
             childDepth: depth + 1, quiet: true, registryId);
 
         // stdout is the calling model's command output: result only.
         if (result.Denials > 0)
+        {
             Console.Error.WriteLine($"[agents] sub-session {id}: {result.Denials} tool call(s) denied");
+        }
         if (result.FinalResult is not null)
+        {
             Console.WriteLine(result.FinalResult);
+        }
         return result.ExitCode;
     }
 
@@ -171,19 +192,21 @@ public static class AgentsCommand
 
         try
         {
-            var result = AgentRunner.For(modelRef.Tool).Run(RunKind.Task, modelRef.Model, prompt, systemPrompt,
+            var result = Harness.Resolve(modelRef.Harness).RunHeadless(RunKind.Task, modelRef.Model, prompt, systemPrompt,
                 modelRef.Args, env, pid => db.SetPid(id, pid), quiet);
-            if (result.ToolSessionId is not null)
-                db.SetToolSessionId(id, result.ToolSessionId);
+            if (result.HarnessSessionId is not null)
+            {
+                db.SetHarnessSessionId(id, result.HarnessSessionId);
+            }
             // kill marks the row first, then kills the process; don't overwrite it.
             if (db.Get(id)?.Status == "killed")
             {
-                MirrorComplete(registryId, "killed", result.ToolSessionId);
+                MirrorComplete(registryId, "killed", result.HarnessSessionId);
                 return result;
             }
             var status = result.ExitCode == 0 ? "done" : "failed";
             db.Complete(id, status, result.ExitCode, result.FinalResult, result.DenialDetails);
-            MirrorComplete(registryId, status, result.ToolSessionId);
+            MirrorComplete(registryId, status, result.HarnessSessionId);
             return result;
         }
         catch (ContexterError)
@@ -205,7 +228,7 @@ public static class AgentsCommand
         {
             var session = new Session(
                 Id: SessionStore.NewId(),
-                Tool: modelRef.Tool,
+                Harness: modelRef.Harness,
                 NativeSessionId: null,
                 Kind: kind,
                 Parent: parent,
@@ -213,6 +236,7 @@ public static class AgentsCommand
                 Cwd: Directory.GetCurrentDirectory(),
                 Project: null,
                 Status: "running",
+                Pid: Environment.ProcessId,
                 CreatedUtc: DateTime.UtcNow,
                 EndedUtc: null,
                 TranscriptPath: null);
@@ -240,6 +264,7 @@ public static class AgentsCommand
                 {
                     Status = status,
                     NativeSessionId = nativeSessionId ?? session.NativeSessionId,
+                    Pid = null,
                     EndedUtc = DateTime.UtcNow,
                 });
             }
@@ -252,7 +277,10 @@ public static class AgentsCommand
 
     private static string WithDelegationNote(string prompt, int depth, AgentsConfig config)
     {
-        if (depth > config.MaxDepth) return prompt;
+        if (depth > config.MaxDepth)
+        {
+            return prompt;
+        }
         return prompt + "\n\n---\n" +
             "You may delegate self-contained subtasks to other models by running the shell command:\n" +
             $"  {SelfExe.Path} agents spawn --tier small|medium|large \"<subtask description>\"\n" +
@@ -276,7 +304,9 @@ public static class AgentsCommand
         }
         Console.WriteLine($"  {"id",-4} {"status",-8} {"role",-12} {"model",-32} {"created (utc)",-17} prompt");
         foreach (var s in all.Where(s => s.ParentId is null))
+        {
             PrintTree(s, all, indent: 0);
+        }
         return 0;
     }
 
@@ -284,11 +314,16 @@ public static class AgentsCommand
     {
         var role = s.Tier is null ? s.Role : $"{s.Role}/{s.Tier}";
         var prompt = s.Prompt.ReplaceLineEndings(" ");
-        if (prompt.Length > 60) prompt = prompt[..57] + "...";
+        if (prompt.Length > 60)
+        {
+            prompt = prompt[..57] + "...";
+        }
         var status = s.Denials > 0 ? s.Status + "!" : s.Status;   // ! = had denied tool calls
-        Console.WriteLine($"  {new string(' ', indent * 2)}{s.Id,-4} {status,-8} {role,-12} {s.Tool + ":" + s.Model,-32} {s.CreatedAt,-17} {prompt}");
+        Console.WriteLine($"  {new string(' ', indent * 2)}{s.Id,-4} {status,-8} {role,-12} {s.Harness + ":" + s.Model,-32} {s.CreatedAt,-17} {prompt}");
         foreach (var child in all.Where(c => c.ParentId == s.Id))
+        {
             PrintTree(child, all, indent + 1);
+        }
     }
 
     private static int Show(long id)
@@ -300,18 +335,26 @@ public static class AgentsCommand
         Console.WriteLine($"status:    {s.Status}{(s.ExitCode is null ? "" : $" (exit {s.ExitCode})")}"
             + (s.Denials > 0 ? $" — {s.Denials} tool call(s) denied; task may be incomplete" : ""));
         foreach (var denial in s.DenialDetails)
+        {
             Console.WriteLine($"  denied:  {denial}");
-        Console.WriteLine($"model:     {s.Tool}:{s.Model}");
+        }
+        Console.WriteLine($"model:     {s.Harness}:{s.Model}");
         Console.WriteLine($"cwd:       {s.Cwd}");
         Console.WriteLine($"created:   {s.CreatedAt} utc{(s.EndedAt is null ? "" : $"   ended: {s.EndedAt} utc")}");
-        if (s.Pid is not null) Console.WriteLine($"pid:       {s.Pid}");
-        if (s.ToolSessionId is not null)
+        if (s.Pid is not null)
         {
-            Console.WriteLine($"tool sid:  {s.ToolSessionId}");
+            Console.WriteLine($"pid:       {s.Pid}");
+        }
+        if (s.HarnessSessionId is not null)
+        {
+            Console.WriteLine($"harness sid: {s.HarnessSessionId}");
             Console.WriteLine($"resume:    llm-contexter agents resume {s.Id}");
         }
         Console.WriteLine($"prompt:    {s.Prompt}");
-        if (s.Result is not null) Console.WriteLine($"\n{s.Result}");
+        if (s.Result is not null)
+        {
+            Console.WriteLine($"\n{s.Result}");
+        }
         return 0;
     }
 
@@ -319,26 +362,15 @@ public static class AgentsCommand
     {
         using var db = new AgentsDb();
         var s = db.Get(id) ?? throw new ContexterError($"no session {id}");
-        if (s.ToolSessionId is null)
-            throw new ContexterError($"session {id} has no {s.Tool} session id recorded — it cannot be resumed");
+        if (s.HarnessSessionId is null)
+        {
+            throw new ContexterError($"session {id} has no {s.Harness} session id recorded — it cannot be resumed");
+        }
 
-        var argv = AgentRunner.For(s.Tool).ResumeCommand(s.ToolSessionId);
+        var argv = Harness.Resolve(s.Harness).ResumeCommand(s.HarnessSessionId)
+            ?? throw new ContexterError($"{s.Harness} cannot resume a session interactively");
         Console.WriteLine($"[agents] resuming session {id}: {string.Join(' ', argv)}");
-        var psi = new ProcessStartInfo(argv[0]) { UseShellExecute = false, WorkingDirectory = s.Cwd };
-        foreach (var a in argv[1..])
-            psi.ArgumentList.Add(a);
-        Console.CancelKeyPress += (_, e) => e.Cancel = true;
-        try
-        {
-            using var process = Process.Start(psi)
-                ?? throw new ContexterError($"failed to start '{argv[0]}'");
-            process.WaitForExit();
-            return process.ExitCode;
-        }
-        catch (Win32Exception)
-        {
-            throw new ContexterError($"'{argv[0]}' not found on PATH");
-        }
+        return ChildProcess.Run(argv, s.Cwd);
     }
 
     private static int Kill(long id)
@@ -351,9 +383,12 @@ public static class AgentsCommand
         var killed = 0;
         foreach (var target in targets)
         {
-            if (target.Status != "running") continue;
+            if (target.Status != "running")
+            {
+                continue;
+            }
             db.Complete(target.Id, "killed", null, target.Result);
-            if (target.Pid is int pid && AgentsDb.ProcessAlive(pid))
+            if (target.Pid is int pid && ChildProcess.IsAlive(pid))
             {
                 try
                 {
@@ -368,7 +403,9 @@ public static class AgentsCommand
             }
         }
         if (killed == 0)
+        {
             Console.WriteLine($"[agents] session {id}: nothing running to kill");
+        }
         return 0;
     }
 

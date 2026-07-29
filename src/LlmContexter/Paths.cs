@@ -2,7 +2,7 @@ namespace LlmContexter;
 
 /// <summary>
 /// Well-known locations. The canonical store is the single source of truth that
-/// gets synced out to each tool's native config location.
+/// gets synced out to each harness's native config location.
 /// </summary>
 public static class Paths
 {
@@ -21,6 +21,7 @@ public static class Paths
     public static string MemoryIndexFile => Path.Combine(MemoriesDir, "MEMORY.md");
     public static string MemorySessionsDir => Path.Combine(MemoriesDir, "sessions");
     public static string SessionsDir => Path.Combine(CanonicalRoot, "sessions");
+    public static string HandoffsDir => Path.Combine(CanonicalRoot, "handoffs");
     public static string StateDir => Path.Combine(CanonicalRoot, "state");
     public static string AgentsDir => Path.Combine(CanonicalRoot, "agents");
     public static string AgentsConfigFile => Path.Combine(AgentsDir, "config.json");

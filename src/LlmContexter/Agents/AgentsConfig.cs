@@ -2,8 +2,8 @@ using System.Text.Json;
 
 namespace LlmContexter.Agents;
 
-/// <summary>A tool+model pair, plus optional extra CLI args (e.g. permission flags).</summary>
-public sealed record ModelRef(string Tool, string Model, string[]? Args = null);
+/// <summary>A harness+model pair, plus optional extra CLI args (e.g. permission flags).</summary>
+public sealed record ModelRef(string Harness, string Model, string[]? Args = null);
 
 /// <summary>
 /// ~/.llm-contexter/agents/config.json — which model does what. The starter
@@ -57,7 +57,9 @@ public sealed class AgentsConfig
         }
 
         if (!File.Exists(Paths.StarterPromptFile))
+        {
             File.WriteAllText(Paths.StarterPromptFile, DefaultStarterPrompt);
+        }
         return config;
     }
 

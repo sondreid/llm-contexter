@@ -1,4 +1,4 @@
-using LlmContexter.Adapters;
+using LlmContexter.Harnesses;
 using LlmContexter.Store;
 using LlmContexter.Sync;
 
@@ -6,7 +6,7 @@ namespace LlmContexter.Memories;
 
 /// <summary>
 /// `llm-contexter memory ...` — the CLI surface the memory skill teaches every
-/// wrapped model to call. Mutating commands (save/rm) re-sync all tools so a
+/// wrapped model to call. Mutating commands (save/rm) re-sync all harnesses so a
 /// memory created from one harness is immediately visible in the others.
 /// </summary>
 public static class MemoryCommand
@@ -17,7 +17,7 @@ public static class MemoryCommand
         "       llm-contexter memory rm <name> | path\n" +
         "       llm-contexter memory sessions list | sessions prune [--days <n>]";
 
-    public static int Run(string[] rest, ToolAdapter[] adapters)
+    public static int Run(string[] rest)
     {
         var store = new MemoryStore();
         return rest.ElementAtOrDefault(0) switch
@@ -27,8 +27,8 @@ public static class MemoryCommand
                 ?? throw new ContexterError("usage: llm-contexter memory search <query>")),
             "show" => CmdShow(store, rest.ElementAtOrDefault(1)
                 ?? throw new ContexterError("usage: llm-contexter memory show <name>")),
-            "save" => CmdSave(store, adapters, rest[1..]),
-            "rm" => CmdRm(store, adapters, rest.ElementAtOrDefault(1)
+            "save" => CmdSave(store, rest[1..]),
+            "rm" => CmdRm(store, rest.ElementAtOrDefault(1)
                 ?? throw new ContexterError("usage: llm-contexter memory rm <name>")),
             "path" => CmdPath(),
             "sessions" => CmdSessions(rest[1..]),
@@ -47,10 +47,14 @@ public static class MemoryCommand
             return 0;
         }
         foreach (var m in visible)
+        {
             Console.WriteLine($"  {m.Name,-28} {m.Scope,-20} {m.Description ?? ""}");
+        }
         var hidden = memories.Count - visible.Count;
         if (hidden > 0)
+        {
             Console.Error.WriteLine($"({hidden} memory(ies) scoped to other projects hidden — use --all)");
+        }
         return 0;
     }
 
@@ -63,7 +67,9 @@ public static class MemoryCommand
             return 0;
         }
         foreach (var m in matches)
+        {
             Console.WriteLine($"  {m.Name,-28} {m.Scope,-20} {m.Description ?? ""}");
+        }
         return 0;
     }
 
@@ -75,7 +81,7 @@ public static class MemoryCommand
         return 0;
     }
 
-    private static int CmdSave(MemoryStore store, ToolAdapter[] adapters, string[] rest)
+    private static int CmdSave(MemoryStore store, string[] rest)
     {
         string? name = null, desc = null, project = null, file = null;
         for (var i = 0; i < rest.Length; i++)
@@ -89,39 +95,50 @@ public static class MemoryCommand
                 case var flag when flag.StartsWith('-'):
                     throw new ContexterError($"unknown flag '{flag}'\n{UsageText}");
                 default:
-                    if (name is not null) throw new ContexterError(UsageText);
+                    if (name is not null)
+                    {
+                        throw new ContexterError(UsageText);
+                    }
                     name = rest[i];
                     break;
             }
         }
-        if (name is null) throw new ContexterError(UsageText);
+        if (name is null)
+        {
+            throw new ContexterError(UsageText);
+        }
 
         string body;
         if (file is not null)
         {
-            if (!File.Exists(file)) throw new ContexterError($"no such file: {file}");
+            if (!File.Exists(file))
+            {
+                throw new ContexterError($"no such file: {file}");
+            }
             body = File.ReadAllText(file);
         }
         else
         {
             if (!Console.IsInputRedirected)
+            {
                 throw new ContexterError("pass the memory body on stdin (e.g. a heredoc) or with --file <path>");
+            }
             body = Console.In.ReadToEnd();
         }
 
         var scope = project is null ? null : $"project:{project}";
         var saved = store.Save(name, body, desc, scope);
-        Console.Error.WriteLine($"saved memory '{saved.Name}' ({saved.Scope}) — syncing all tools");
-        SyncAll(adapters);
+        Console.Error.WriteLine($"saved memory '{saved.Name}' ({saved.Scope}) — syncing every harness");
+        SyncAll();
         Console.WriteLine(saved.File);
         return 0;
     }
 
-    private static int CmdRm(MemoryStore store, ToolAdapter[] adapters, string name)
+    private static int CmdRm(MemoryStore store, string name)
     {
         store.Delete(name);
-        Console.Error.WriteLine($"removed memory '{name}' — syncing all tools");
-        SyncAll(adapters);
+        Console.Error.WriteLine($"removed memory '{name}' — syncing every harness");
+        SyncAll();
         return 0;
     }
 
@@ -145,7 +162,7 @@ public static class MemoryCommand
                 foreach (var s in sessions)
                 {
                     var captured = s.Meta?.CapturedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "?";
-                    Console.WriteLine($"  {s.Tool,-8} {captured,-17} {Shorten(s.Id),-44} {s.Meta?.Cwd ?? ""}");
+                    Console.WriteLine($"  {s.Harness,-8} {captured,-17} {Shorten(s.Id),-44} {s.Meta?.Cwd ?? ""}");
                 }
                 return 0;
 
@@ -155,7 +172,9 @@ public static class MemoryCommand
                 if (idx >= 0)
                 {
                     if (idx + 1 >= rest.Length || !int.TryParse(rest[idx + 1], out days) || days < 0)
+                    {
                         throw new ContexterError("usage: llm-contexter memory sessions prune [--days <n>]");
+                    }
                 }
                 var pruned = SessionCapture.Prune(DateTime.UtcNow.AddDays(-days));
                 Console.WriteLine($"pruned {pruned} captured session(s) older than {days} day(s)");
@@ -171,29 +190,31 @@ public static class MemoryCommand
     private static string ArgValue(string[] rest, ref int i)
     {
         if (i + 1 >= rest.Length)
+        {
             throw new ContexterError($"flag '{rest[i]}' needs a value\n{UsageText}");
+        }
         return rest[++i];
     }
 
     /// <summary>
     /// A memory changed — push the new index (and the skill, on first run) to
-    /// every harness. Best-effort per tool: when save runs from inside a
-    /// sandboxed session (e.g. codex makes ~/.codex read-only), that tool's
+    /// every harness. Best-effort per harness: when save runs from inside a
+    /// sandboxed session (e.g. codex makes ~/.codex read-only), that harness's
     /// files are unwritable here, but the next launch re-syncs them anyway.
     /// </summary>
-    private static void SyncAll(ToolAdapter[] adapters)
+    private static void SyncAll()
     {
-        var canonical = new CanonicalStore();
-        foreach (var adapter in adapters)
+        var plan = SyncPlan.Build(new CanonicalStore());
+        foreach (var harness in Harness.All)
         {
             try
             {
-                SyncEngine.Sync(adapter, canonical);
+                SyncEngine.Sync(harness, plan);
             }
             catch (Exception e)
             {
                 Console.Error.WriteLine(
-                    $"warning: [{adapter.Name}] sync failed ({e.Message}) — it will catch up on its next launch or 'llm-contexter sync'");
+                    $"warning: [{harness.Name}] sync failed ({e.Message}) — it will catch up on its next launch or 'llm-contexter sync'");
             }
         }
     }

@@ -17,7 +17,9 @@ public static class ManagedBlock
     {
         var block = $"{Begin}\n{content.Trim()}\n{End}";
         if (string.IsNullOrWhiteSpace(existing))
+        {
             return block + "\n";
+        }
 
         var (before, after, found) = Split(existing);
         return found
@@ -36,7 +38,10 @@ public static class ManagedBlock
     public static string? Extract(string existing)
     {
         var (begin, end) = Find(existing);
-        if (begin < 0) return null;
+        if (begin < 0)
+        {
+            return null;
+        }
         var bodyStart = existing.IndexOf("-->", begin, StringComparison.Ordinal) + 3;
         return existing[bodyStart..end].Trim();
     }
@@ -44,7 +49,10 @@ public static class ManagedBlock
     private static (string Before, string After, bool Found) Split(string existing)
     {
         var (begin, end) = Find(existing);
-        if (begin < 0) return (existing, "", false);
+        if (begin < 0)
+        {
+            return (existing, "", false);
+        }
         return (existing[..begin], existing[(end + End.Length)..], true);
     }
 

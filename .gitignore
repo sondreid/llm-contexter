@@ -6,3 +6,5 @@ obj/
 
 # misc
 .env
+.claude
+docs

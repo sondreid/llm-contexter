@@ -5,7 +5,7 @@ namespace LlmContexter.Store;
 
 public sealed record Session(
     string Id,
-    string Tool,
+    string Harness,
     string? NativeSessionId,
     string Kind,            // launch | agent-base | agent-sub
     string? Parent,
@@ -13,6 +13,7 @@ public sealed record Session(
     string Cwd,
     string? Project,
     string Status,          // running | done | failed | killed
+    int? Pid,               // the llm-contexter wrapper's pid; it is resident for the session's life
     DateTime CreatedUtc,
     DateTime? EndedUtc,
     string? TranscriptPath);

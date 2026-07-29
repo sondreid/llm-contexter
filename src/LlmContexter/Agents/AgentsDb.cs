@@ -1,4 +1,4 @@
-using System.Diagnostics;
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
 namespace LlmContexter.Agents;
@@ -9,12 +9,12 @@ public sealed record AgentSession(
     int Depth,
     string Role,            // router | base | sub
     string? Tier,
-    string Tool,
+    string Harness,
     string Model,
     string Prompt,
     string Cwd,
     int? Pid,
-    string? ToolSessionId,
+    string? HarnessSessionId,
     string Status,          // running | done | failed | killed
     int? ExitCode,
     string? Result,
@@ -40,56 +40,46 @@ public sealed class AgentsDb : IDisposable
         Exec("PRAGMA journal_mode=WAL");
         Exec("""
             CREATE TABLE IF NOT EXISTS sessions (
-              id              INTEGER PRIMARY KEY AUTOINCREMENT,
-              parent_id       INTEGER NULL REFERENCES sessions(id),
-              depth           INTEGER NOT NULL DEFAULT 0,
-              role            TEXT NOT NULL,
-              tier            TEXT NULL,
-              tool            TEXT NOT NULL,
-              model           TEXT NOT NULL,
-              prompt          TEXT NOT NULL,
-              cwd             TEXT NOT NULL,
-              pid             INTEGER NULL,
-              tool_session_id TEXT NULL,
-              status          TEXT NOT NULL,
-              exit_code       INTEGER NULL,
-              result          TEXT NULL,
-              created_at      TEXT NOT NULL,
-              ended_at        TEXT NULL,
-              denials         INTEGER NOT NULL DEFAULT 0,
-              denial_details  TEXT NULL
+              id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+              parent_id          INTEGER NULL REFERENCES sessions(id),
+              depth              INTEGER NOT NULL DEFAULT 0,
+              role               TEXT NOT NULL,
+              tier               TEXT NULL,
+              harness            TEXT NOT NULL,
+              model              TEXT NOT NULL,
+              prompt             TEXT NOT NULL,
+              cwd                TEXT NOT NULL,
+              pid                INTEGER NULL,
+              harness_session_id TEXT NULL,
+              status             TEXT NOT NULL,
+              exit_code          INTEGER NULL,
+              result             TEXT NULL,
+              created_at         TEXT NOT NULL,
+              ended_at           TEXT NULL,
+              denials            INTEGER NOT NULL DEFAULT 0,
+              denial_details     TEXT NULL
             )
             """);
-        AddColumnIfMissing("denials INTEGER NOT NULL DEFAULT 0");
-        AddColumnIfMissing("denial_details TEXT NULL");
     }
 
-    private void AddColumnIfMissing(string columnDef)
-    {
-        try
-        {
-            Exec($"ALTER TABLE sessions ADD COLUMN {columnDef}");
-        }
-        catch (SqliteException)
-        {
-            // column already exists
-        }
-    }
+    private const string Columns =
+        "id, parent_id, depth, role, tier, harness, model, prompt, cwd, pid, " +
+        "harness_session_id, status, exit_code, result, created_at, ended_at, denials, denial_details";
 
     public long Insert(long? parentId, int depth, string role, string? tier,
-        string tool, string model, string prompt)
+        string harness, string model, string prompt)
     {
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = """
-            INSERT INTO sessions (parent_id, depth, role, tier, tool, model, prompt, cwd, status, created_at)
-            VALUES ($parent, $depth, $role, $tier, $tool, $model, $prompt, $cwd, 'running', $now);
+            INSERT INTO sessions (parent_id, depth, role, tier, harness, model, prompt, cwd, status, created_at)
+            VALUES ($parent, $depth, $role, $tier, $harness, $model, $prompt, $cwd, 'running', $now);
             SELECT last_insert_rowid();
             """;
         cmd.Parameters.AddWithValue("$parent", (object?)parentId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$depth", depth);
         cmd.Parameters.AddWithValue("$role", role);
         cmd.Parameters.AddWithValue("$tier", (object?)tier ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$tool", tool);
+        cmd.Parameters.AddWithValue("$harness", harness);
         cmd.Parameters.AddWithValue("$model", model);
         cmd.Parameters.AddWithValue("$prompt", prompt);
         cmd.Parameters.AddWithValue("$cwd", Directory.GetCurrentDirectory());
@@ -100,8 +90,8 @@ public sealed class AgentsDb : IDisposable
     public void SetPid(long id, int pid) =>
         Exec("UPDATE sessions SET pid = $p WHERE id = $id", ("$p", pid), ("$id", id));
 
-    public void SetToolSessionId(long id, string toolSessionId) =>
-        Exec("UPDATE sessions SET tool_session_id = $t WHERE id = $id", ("$t", toolSessionId), ("$id", id));
+    public void SetHarnessSessionId(long id, string harnessSessionId) =>
+        Exec("UPDATE sessions SET harness_session_id = $h WHERE id = $id", ("$h", harnessSessionId), ("$id", id));
 
     public void Complete(long id, string status, int? exitCode, string? result,
         IReadOnlyList<string>? denialDetails = null) =>
@@ -110,15 +100,15 @@ public sealed class AgentsDb : IDisposable
             ("$r", (object?)result ?? DBNull.Value),
             ("$d", denialDetails?.Count ?? 0),
             ("$dd", denialDetails is { Count: > 0 }
-                ? System.Text.Json.JsonSerializer.Serialize(denialDetails)
+                ? JsonSerializer.Serialize(denialDetails)
                 : DBNull.Value),
             ("$now", Now()), ("$id", id));
 
     public AgentSession? Get(long id) =>
-        Query("SELECT * FROM sessions WHERE id = $id", ("$id", id)).FirstOrDefault();
+        Query($"SELECT {Columns} FROM sessions WHERE id = $id", ("$id", id)).FirstOrDefault();
 
     public List<AgentSession> All() =>
-        Query("SELECT * FROM sessions ORDER BY id");
+        Query($"SELECT {Columns} FROM sessions ORDER BY id");
 
     public List<AgentSession> Descendants(long id)
     {
@@ -143,33 +133,26 @@ public sealed class AgentsDb : IDisposable
     {
         foreach (var s in All().Where(s => s.Status == "running"))
         {
-            if (s.Pid is int pid && ProcessAlive(pid)) continue;
+            if (s.Pid is int pid && ChildProcess.IsAlive(pid))
+            {
+                continue;
+            }
             Complete(s.Id, "failed", null, s.Result);
         }
     }
 
-    public static bool ProcessAlive(int pid)
+    private static string[] ReadDenialDetails(SqliteDataReader reader, int ordinal)
     {
+        if (reader.IsDBNull(ordinal))
+        {
+            return Array.Empty<string>();
+        }
         try
         {
-            return !Process.GetProcessById(pid).HasExited;
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
-    }
-
-    private static string[] ReadDenialDetails(SqliteDataReader reader)
-    {
-        var ordinal = reader.GetOrdinal("denial_details");
-        if (reader.IsDBNull(ordinal)) return Array.Empty<string>();
-        try
-        {
-            return System.Text.Json.JsonSerializer.Deserialize<string[]>(reader.GetString(ordinal))
+            return JsonSerializer.Deserialize<string[]>(reader.GetString(ordinal))
                 ?? Array.Empty<string>();
         }
-        catch (System.Text.Json.JsonException)
+        catch (JsonException)
         {
             return Array.Empty<string>();
         }
@@ -182,7 +165,9 @@ public sealed class AgentsDb : IDisposable
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = sql;
         foreach (var (name, value) in args)
+        {
             cmd.Parameters.AddWithValue(name, value);
+        }
         cmd.ExecuteNonQuery();
     }
 
@@ -191,7 +176,9 @@ public sealed class AgentsDb : IDisposable
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = sql;
         foreach (var (name, value) in args)
+        {
             cmd.Parameters.AddWithValue(name, value);
+        }
         using var reader = cmd.ExecuteReader();
         var rows = new List<AgentSession>();
         while (reader.Read())
@@ -202,19 +189,19 @@ public sealed class AgentsDb : IDisposable
                 Depth: reader.GetInt32(2),
                 Role: reader.GetString(3),
                 Tier: reader.IsDBNull(4) ? null : reader.GetString(4),
-                Tool: reader.GetString(5),
+                Harness: reader.GetString(5),
                 Model: reader.GetString(6),
                 Prompt: reader.GetString(7),
                 Cwd: reader.GetString(8),
                 Pid: reader.IsDBNull(9) ? null : reader.GetInt32(9),
-                ToolSessionId: reader.IsDBNull(10) ? null : reader.GetString(10),
+                HarnessSessionId: reader.IsDBNull(10) ? null : reader.GetString(10),
                 Status: reader.GetString(11),
                 ExitCode: reader.IsDBNull(12) ? null : reader.GetInt32(12),
                 Result: reader.IsDBNull(13) ? null : reader.GetString(13),
                 CreatedAt: reader.GetString(14),
                 EndedAt: reader.IsDBNull(15) ? null : reader.GetString(15),
-                Denials: reader.GetInt32(reader.GetOrdinal("denials")),
-                DenialDetails: ReadDenialDetails(reader)));
+                Denials: reader.GetInt32(16),
+                DenialDetails: ReadDenialDetails(reader, 17)));
         }
         return rows;
     }

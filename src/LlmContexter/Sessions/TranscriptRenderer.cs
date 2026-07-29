@@ -4,17 +4,22 @@ using System.Text.Json;
 namespace LlmContexter.Sessions;
 
 /// <summary>
-/// Renders a captured session transcript (JSONL) into plain "User:/Assistant:"
-/// text for replay. Best-effort across tool formats: claude project transcripts
-/// (type user/assistant with message.content), codex rollouts (response_item
-/// payload messages), and a generic top-level role/content fallback. Lines it
-/// cannot interpret are skipped.
+/// Reads a captured session transcript (JSONL) into conversation turns and
+/// formats them as plain "User:/Assistant:" text. Best-effort across harness
+/// formats: claude project transcripts (type user/assistant with
+/// message.content), codex rollouts (response_item payload messages), and a
+/// generic top-level role/content fallback. Lines it cannot interpret are
+/// skipped.
 /// </summary>
 public static class TranscriptRenderer
 {
-    public static string Render(string transcriptPath)
+    public sealed record Turn(string Role, string Text);
+
+    public static string Render(string transcriptPath) => Format(Turns(transcriptPath));
+
+    public static IReadOnlyList<Turn> Turns(string transcriptPath)
     {
-        var sb = new StringBuilder();
+        var turns = new List<Turn>();
         foreach (var line in File.ReadLines(transcriptPath))
         {
             if (line.Length == 0 || line[0] != '{')
@@ -31,16 +36,25 @@ public static class TranscriptRenderer
                 {
                     continue;
                 }
-                sb.Append(role == "user" ? "User:" : "Assistant:").Append('\n');
-                sb.Append(text.Trim()).Append("\n\n");
+                turns.Add(new Turn(role, text.Trim()));
             }
         }
-        var rendered = sb.ToString().TrimEnd();
-        if (rendered.Length == 0)
+        if (turns.Count == 0)
         {
             throw new ContexterError($"could not render any conversation turns from {transcriptPath}");
         }
-        return rendered;
+        return turns;
+    }
+
+    public static string Format(IEnumerable<Turn> turns)
+    {
+        var sb = new StringBuilder();
+        foreach (var turn in turns)
+        {
+            sb.Append(turn.Role == "user" ? "User:" : "Assistant:").Append('\n');
+            sb.Append(turn.Text).Append("\n\n");
+        }
+        return sb.ToString().TrimEnd();
     }
 
     private static (string? Role, string? Text) ExtractTurn(JsonElement root)

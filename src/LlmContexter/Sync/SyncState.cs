@@ -5,8 +5,8 @@ using System.Text.Json;
 namespace LlmContexter.Sync;
 
 /// <summary>
-/// Per-tool manifest of files we wrote on the last sync, so skills removed
-/// from the canonical store also get removed from the tool's directory
+/// Per-harness manifest of files we wrote on the last sync, so skills removed
+/// from the canonical store also get removed from the harness's directory
 /// without ever touching files the user created themselves.
 /// </summary>
 public sealed class SyncState
@@ -21,13 +21,16 @@ public sealed class SyncState
     /// </summary>
     public Dictionary<string, string> Hashes { get; set; } = new();
 
-    private static string FileFor(string tool) =>
-        Path.Combine(Paths.StateDir, $"{tool}.manifest.json");
+    private static string FileFor(string harness) =>
+        Path.Combine(Paths.StateDir, $"{harness}.manifest.json");
 
-    public static SyncState Load(string tool)
+    public static SyncState Load(string harness)
     {
-        var file = FileFor(tool);
-        if (!File.Exists(file)) return new SyncState();
+        var file = FileFor(harness);
+        if (!File.Exists(file))
+        {
+            return new SyncState();
+        }
         try
         {
             return JsonSerializer.Deserialize<SyncState>(File.ReadAllText(file)) ?? new SyncState();
@@ -38,10 +41,10 @@ public sealed class SyncState
         }
     }
 
-    public void Save(string tool)
+    public void Save(string harness)
     {
         Directory.CreateDirectory(Paths.StateDir);
-        File.WriteAllText(FileFor(tool),
+        File.WriteAllText(FileFor(harness),
             JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
     }
 
