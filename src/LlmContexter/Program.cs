@@ -44,33 +44,44 @@ public static class Program
     private static int Usage()
     {
         Console.WriteLine($"""
-            llm-contexter — one set of userrules and skills, synced to every harness
+            llm-contexter — one canonical set of userrules, skills, memories and
+            sessions, synced to every harness. A harness is a coding CLI you run.
 
-            A harness is a coding CLI you run: claude, codex, grok.
+            usage: llm-contexter <command> [args...]
 
-            usage:
-              llm-contexter <harness> [args...]   sync rules+skills for <harness>, then launch it
-              llm-contexter <harness> project=<name> [args...]   also load <name>'s docs into this repo, then launch
-              llm-contexter <harness> handoff=last|<id>   open <harness> on a briefing handed over from another session
-              llm-contexter sync [harness]     sync one harness, or all of them
-              llm-contexter import <harness>   pull <harness>'s existing rules/skills into the store
-              llm-contexter rules show|edit|path
-              llm-contexter skills list|new <name>
-              llm-contexter project <name>     create project doc set if new; print its store path
-              llm-contexter project <name> sync [--force]   write project docs into the repo you're in
-              llm-contexter project <name> import [--force]   pull the repo's project docs into the store (repo -> store)
-              llm-contexter project list
-              llm-contexter memory list|search <q>|show <name>   recall cross-harness memories
-              llm-contexter memory save <name> [--desc <d>] [--project <repo>]   body on stdin; syncs every harness
-              llm-contexter memory rm <name>|path|sessions list|sessions prune
-              llm-contexter sessions list [--all]   tracked sessions (launches and agents), newest first
-              llm-contexter sessions show <id>|resume <id> [--harness <name>]   native resume, else transcript replay
-              llm-contexter sessions readout <id> [--tail <n>]   print a session's conversation as text
-              llm-contexter sessions handoff <harness> [--desc <d>]   register a briefing (body on stdin); prints the launch line
-              llm-contexter sessions handoff list|rm <id>|prune [--days <n>]
-              llm-contexter agents "<prompt>"  route task to a small/medium/large model, tracked in sqlite
-              llm-contexter agents list|show <id>|resume <id>|kill <id>
-              llm-contexter status             store + per-harness overview
+            launch
+              <harness> [args...]                     sync, then launch it
+              <harness> project=<name> [args...]      load <name>'s docs into this repo first
+
+            store
+              sync [harness]                          sync one harness, or all of them
+              import <harness>                        adopt its rules/skills into the store
+              status                                  store + per-harness overview
+              rules show|edit|path                    the canonical userrules
+              skills list|new <name>                  the canonical skills
+
+            projects
+              project <name>                          create if new; print its store path
+              project <name> sync [--force]           store -> the repo you're in
+              project <name> import [--force]         the repo you're in -> store
+              project list
+
+            memories
+              memory list|search <q>|show <name>      recall cross-harness memories
+              memory save <name> [--desc <d>]         body on stdin; syncs every harness
+              memory rm <name>|path
+              memory sessions list|prune [--days <n>] captured transcripts
+
+            sessions
+              sessions list [--all]                   tracked sessions, newest first
+              sessions show <id>                      one session's metadata
+              sessions readout <id> [--tail <n>]      print its conversation, running or finished
+              sessions resume <id> [--harness <name>] native resume, else transcript replay
+                                     [--tail <n>]     replay only the last <n> turns
+
+            agents
+              agents "<prompt>"                       route to a small/medium/large model
+              agents list|show <id>|resume <id>|kill <id>
 
             harnesses: {Harness.Names}
             store: {Paths.CanonicalRoot}
@@ -86,7 +97,7 @@ public static class Program
         // `project=<name>` is a wrapper arg (consumed, never forwarded to the harness):
         // materialize that project into the current repo before launch. Interactive
         // only, so its override prompt can't block a headless session (Invariant #5).
-        var (projectName, handoffRef, forwardArgs) = ExtractWrapperArgs(harnessArgs);
+        var (projectName, forwardArgs) = ExtractProjectArg(harnessArgs);
         if (projectName is not null)
         {
             var project = new ProjectStore().Get(projectName)
@@ -94,30 +105,16 @@ public static class Program
             ProjectSync.Sync(project, FindRepoRoot(Directory.GetCurrentDirectory()), new[] { harness }, force: false);
         }
 
-        var handoff = handoffRef is null ? null : ResolveHandoff(harness, handoffRef);
-
         // Small skew so filesystem timestamp granularity can't miss a transcript.
         var startUtc = DateTime.UtcNow.AddSeconds(-2);
         var cwd = Directory.GetCurrentDirectory();
         var sessionId = BeginLaunchSession(harness, cwd, projectName, startUtc);
 
-        // The briefing is pointed at, not inlined: keeps argv small and leaves it on disk for audit.
-        var argv = new[] { harness.Executable }.Concat(forwardArgs);
-        if (handoff is not null)
-        {
-            // Source is a session id; the model wants to know which harness it came from.
-            var origin = handoff.Source is null ? null : new SessionStore().Get(handoff.Source)?.Harness;
-            argv = argv.Concat(harness.ReplayArgs(
-                $"You are continuing work handed off from {(origin is null ? "an earlier" : "a " + origin)} session.\n"
-                + $"Read the briefing at {handoff.File}, then continue from there."));
-        }
+        var argv = new[] { harness.Executable }.Concat(forwardArgs).ToArray();
         var env = sessionId is null
             ? null
             : new Dictionary<string, string> { [RegistrySessionEnv] = sessionId };
-        var exitCode = ChildProcess.Run(argv.ToArray(), notFoundHint: $" — is {harness.Name} installed?", env: env,
-            // Claim the handoff once the child exists, not when it exits: a long
-            // session would otherwise leave it claimable by a second terminal.
-            onStarted: handoff is null ? null : _ => new HandoffStore().MarkConsumed(handoff));
+        var exitCode = ChildProcess.Run(argv, notFoundHint: $" — is {harness.Name} installed?", env: env);
 
         var captured = Memories.SessionCapture.Capture(harness, cwd, startUtc, exitCode);
         CompleteLaunchSession(sessionId, harness, cwd, projectName, startUtc, exitCode, captured);
@@ -127,27 +124,6 @@ public static class Program
     /// <summary>Env var carrying our own session id into the child, so a model can identify its session.</summary>
     private const string RegistrySessionEnv = "LLM_CONTEXTER_REGISTRY_SESSION";
 
-    /// <summary>
-    /// Resolves `handoff=last` to the newest unconsumed handoff for this harness,
-    /// or `handoff=<id>` to that one. A handoff aimed elsewhere is an error, never
-    /// a silent retarget.
-    /// </summary>
-    private static Handoff ResolveHandoff(Harness harness, string reference)
-    {
-        var store = new HandoffStore();
-        if (reference is "last")
-        {
-            return store.Latest(harness.Name)
-                ?? throw new ContexterError($"no pending handoff for {harness.Name} — see 'llm-contexter sessions handoff list'");
-        }
-        var handoff = store.Get(reference)
-            ?? throw new ContexterError($"no handoff '{reference}' — see 'llm-contexter sessions handoff list'");
-        if (handoff.Target != harness.Name)
-        {
-            throw new ContexterError($"handoff {handoff.Id} targets {handoff.Target}, not {harness.Name}");
-        }
-        return handoff;
-    }
 
     /// <summary>
     /// Registers the launch as `running` before exec so a live session has an id
@@ -232,7 +208,11 @@ public static class Program
     {
         var harness = Harness.Resolve(rest.ElementAtOrDefault(0));
 
-        if (File.Exists(harness.RulesFile))
+        if (harness.RulesFile is null)
+        {
+            Console.WriteLine($"[{harness.Name}] has no global rules file — nothing to import beyond skills");
+        }
+        else if (File.Exists(harness.RulesFile))
         {
             var content = ManagedBlock.Strip(File.ReadAllText(harness.RulesFile)).Trim();
             if (content.Length > 0)
@@ -318,13 +298,13 @@ public static class Program
     }
 
     /// <summary>
-    /// Pulls the wrapper-only tokens (`project=<name>`, `handoff=<id|last>`) out
-    /// of the launch args, leaving the rest to forward. Consumed here, never
-    /// passed to the harness (Invariant #3).
+    /// Pulls the wrapper-only `project=<name>` token out of the launch args,
+    /// leaving the rest to forward. Consumed here, never passed to the harness
+    /// (Invariant #3).
     /// </summary>
-    private static (string? Project, string? Handoff, string[] Args) ExtractWrapperArgs(string[] args)
+    private static (string? Project, string[] Args) ExtractProjectArg(string[] args)
     {
-        string? project = null, handoff = null;
+        string? project = null;
         var rest = new List<string>();
         foreach (var a in args)
         {
@@ -332,16 +312,12 @@ public static class Program
             {
                 project = a["project=".Length..];
             }
-            else if (a.StartsWith("handoff=", StringComparison.Ordinal))
-            {
-                handoff = a["handoff=".Length..];
-            }
             else
             {
                 rest.Add(a);
             }
         }
-        return (project, handoff, rest.ToArray());
+        return (project, rest.ToArray());
     }
 
     private static int CmdProject(string[] rest)
@@ -428,10 +404,10 @@ public static class Program
         foreach (var harness in Harness.All)
         {
             var installed = FindOnPath(harness.Executable) ? "installed" : "not on PATH";
-            var rulesState = "rules: not synced";
-            if (expectedBlock is not null && File.Exists(harness.RulesFile))
+            var rulesState = harness.RulesFile is null ? "rules: project-level only" : "rules: not synced";
+            if (expectedBlock is not null && harness.RulesFile is { } rulesFile && File.Exists(rulesFile))
             {
-                var current = ManagedBlock.Extract(File.ReadAllText(harness.RulesFile));
+                var current = ManagedBlock.Extract(File.ReadAllText(rulesFile));
                 rulesState = current == expectedBlock.Trim() ? "rules: in sync" : "rules: stale (run sync)";
             }
             var skillState = harness.SupportsSkills

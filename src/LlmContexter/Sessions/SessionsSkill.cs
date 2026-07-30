@@ -37,36 +37,33 @@ public static class SessionsSkill
         when the tail was not enough. Ids accept a unique prefix, so `readout 20260728`
         works if it is unambiguous.
 
-        ## Hand this session to another harness
+        This works on a session that is **still running** — useful for seeing what
+        another agent is doing right now, in another terminal. The output is labelled
+        as live, and it may have grown by the time you act on it. Claude sessions can
+        be read live; codex sessions cannot and must be read after they exit (the
+        command says so if you try).
 
-        When the user wants to continue this work in a different harness, write a
-        *briefing* — not a transcript dump. What the task is, what has been
-        established, what is still open, what to avoid:
+        ## Hand a session to another harness
 
-        ```sh
-        llm-contexter sessions handoff codex --desc "one line for the list" <<'EOF'
-        ...markdown briefing...
-        EOF
-        ```
+        `llm-contexter sessions resume <id> --harness codex [--tail <n>]` starts codex
+        with that session's conversation as its opening prompt. It works on a running
+        session too, so it covers "continue this work over in codex".
 
-        **This does not launch anything, and cannot.** It registers the briefing and
-        prints a launch line. Report that line to the user verbatim — they run it in
-        their own terminal:
+        **You cannot run this yourself usefully** — it starts an interactive CLI, and
+        anything you launch from a tool call has no terminal for the user to type into.
+        Give the user the command to run instead.
 
-        ```
-        llm-contexter codex handoff=last
-        ```
+        Use `--tail` when the session is long; without it, replay refuses rather than
+        truncate once the rendered transcript exceeds the size cap.
 
         ## Rules
 
-        - A briefing you wrote beats a raw transcript. Only fall back to
-          `--from <id>` (which renders that session's transcript instead) when you have
-          no context of your own to summarize.
-        - One handoff, one target harness. Register two if the work splits.
-        - `llm-contexter sessions handoff list` shows what is pending;
-          `handoff rm <id>` drops one.
-        - Durable knowledge belongs in a memory (`llm-contexter memory save`), not a
-          handoff. Handoffs are one-shot and consumed on the next launch.
+        - Prefer `--tail` first, for both readout and resume. Whole transcripts are
+          large and mostly irrelevant to the question at hand.
+        - Durable knowledge belongs in a memory (`llm-contexter memory save`), not in a
+          transcript someone has to re-read.
+        - If the user wants a distilled briefing rather than a replay, write one and
+          save it as a memory — that is what memories are for.
         """;
 
     public static void EnsureSeeded() => Store.BuiltInSkill.EnsureSeeded(Name, SkillMd);

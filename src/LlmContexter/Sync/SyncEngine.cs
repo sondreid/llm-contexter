@@ -62,15 +62,22 @@ public static class SyncEngine
 
     private static void SyncRules(Harness harness, string? rules)
     {
+        var path = harness.RulesFile;
+        if (path is null)
+        {
+            Console.WriteLine($"[{harness.Name}] no global rules file — its rules are project-level only, see 'project <name> sync'");
+            return;
+        }
+
         if (rules is null)
         {
             // Nothing to sync — but an earlier sync may have left a block
             // (e.g. the last memory was just removed), which would go stale.
-            if (File.Exists(harness.RulesFile) &&
-                File.ReadAllText(harness.RulesFile) is var text &&
+            if (File.Exists(path) &&
+                File.ReadAllText(path) is var text &&
                 ManagedBlock.Extract(text) is not null)
             {
-                File.WriteAllText(harness.RulesFile, ManagedBlock.Strip(text));
+                File.WriteAllText(path, ManagedBlock.Strip(text));
                 Console.WriteLine($"[{harness.Name}] removed managed block (store is empty)");
                 return;
             }
@@ -80,7 +87,6 @@ public static class SyncEngine
             return;
         }
 
-        var path = harness.RulesFile;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var existing = File.Exists(path) ? File.ReadAllText(path) : null;
         var updated = ManagedBlock.Upsert(existing, rules);

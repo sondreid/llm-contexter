@@ -1,6 +1,6 @@
 # llm-contexter
 
-A **harness** is a coding CLI you run: Claude Code, Codex, Grok.
+A **harness** is a coding CLI you run: Claude Code, Codex, Cursor, Grok.
 
 One set of **userrules**, **skills**, and **memories**, maintained in one place
 and synced to every harness you use. The CLI is a thin wrapper: run
@@ -135,6 +135,7 @@ comments**, so anything you wrote by hand in those files is preserved:
 | --- | --- | --- |
 | claude | `~/.claude/CLAUDE.md` | `~/.claude/skills/<name>/` (verbatim copy) |
 | codex | `~/.codex/AGENTS.md` | `~/.codex/prompts/<name>.md` (flattened, invoke as `/<name>`) |
+| cursor | none — Cursor keeps user rules in app settings, so its rules are project-level only (`AGENTS.md`) | `~/.cursor/skills/<name>/` (verbatim copy) |
 | grok | `~/.grok/GROK.md` | not supported yet |
 
 Skills removed from the store are removed from the harnesses on the next sync —
@@ -220,6 +221,12 @@ Two things that buys you. **Reading another session:**
 llm-contexter sessions list
 llm-contexter sessions readout 20260728-1015 --tail 40
 ```
+
+This works on a session that is **still running**, not just finished ones — so you
+can watch what an agent in another terminal is doing right now. Claude sessions can
+be read live; codex sessions must be read after they exit, because its transcript
+paths carry no working directory and a live read could return a different project's
+conversation.
 
 A built-in `sessions` skill teaches every harness those commands, so a model can
 pull up what another agent concluded without you copying anything.

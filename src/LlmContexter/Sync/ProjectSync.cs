@@ -21,8 +21,12 @@ namespace LlmContexter.Sync;
 /// </summary>
 public static class ProjectSync
 {
-    public static void Sync(Project project, string repoRoot, IReadOnlyList<Harness> harnesses, bool force)
+    public static void Sync(Project project, string repoRoot, IReadOnlyList<Harness> allHarnesses, bool force)
     {
+        // Several harnesses can share one project entrypoint — cursor and codex
+        // both read the repo-root AGENTS.md — so write each file once.
+        var harnesses = DistinctByEntrypoint(allHarnesses);
+
         var content = File.ReadAllText(project.ProjectFile).Trim();
         if (content.Length == 0)
         {
@@ -59,6 +63,13 @@ public static class ProjectSync
 
         CleanupStale(project, written, state, Path.Combine(repoRoot, ".claude", "docs"));
     }
+
+    /// <summary>
+    /// One harness per distinct project entrypoint, so a shared file is written,
+    /// hashed and reported once instead of once per harness that reads it.
+    /// </summary>
+    internal static List<Harness> DistinctByEntrypoint(IReadOnlyList<Harness> harnesses) =>
+        harnesses.GroupBy(h => h.ProjectRulesRelativePath).Select(g => g.First()).ToList();
 
     private sealed record DocCopy(string Source, string Target, string IndexEntry);
 

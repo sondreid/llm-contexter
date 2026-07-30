@@ -88,7 +88,7 @@ public static class ProjectImport
     private static (string? SourceRel, string? Content) ReadMainFile(string repoRoot, IReadOnlyList<Harness> harnesses)
     {
         (string Rel, string Content)? chosen = null;
-        foreach (var harness in harnesses)
+        foreach (var harness in ProjectSync.DistinctByEntrypoint(harnesses))
         {
             var path = Path.Combine(repoRoot, harness.ProjectRulesRelativePath);
             if (!File.Exists(path))

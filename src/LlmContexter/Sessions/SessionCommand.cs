@@ -20,9 +20,7 @@ public static class SessionCommand
 
     private const string UsageText =
         "usage: llm-contexter sessions list [--all] | show <id> | readout <id> [--tail <n>]\n" +
-        "       llm-contexter sessions resume <id> [--harness <name>]\n" +
-        "       llm-contexter sessions handoff <harness> [--desc <text>] [--from <id>] [--file <path>]\n" +
-        "       llm-contexter sessions handoff list | rm <id> | prune [--days <n>]";
+        "       llm-contexter sessions resume <id> [--harness <name>] [--tail <n>]";
 
     public static int Run(string[] rest) => rest.ElementAtOrDefault(0) switch
     {
@@ -30,7 +28,6 @@ public static class SessionCommand
         "show" => Show(RequireId(rest.ElementAtOrDefault(1))),
         "readout" => Readout(rest[1..]),
         "resume" => Resume(rest[1..]),
-        "handoff" => HandoffCommand.Run(rest[1..]),
         _ => throw new ContexterError(UsageText),
     };
 
@@ -65,11 +62,7 @@ public static class SessionCommand
         {
             if (rest[i] == "--tail")
             {
-                if (i + 1 >= rest.Length || !int.TryParse(rest[++i], out var n) || n <= 0)
-                {
-                    throw new ContexterError("--tail needs a positive number of turns");
-                }
-                tail = n;
+                tail = RequireTail(rest, ref i);
             }
             else
             {
@@ -78,15 +71,18 @@ public static class SessionCommand
         }
 
         var s = Find(RequireId(id));
-        if (s.TranscriptPath is null || !File.Exists(s.TranscriptPath))
-        {
-            throw new ContexterError($"session {s.Id} has no captured transcript to read");
-        }
-        var turns = TranscriptRenderer.Turns(s.TranscriptPath);
+        var (path, isLive) = ResolveTranscript(s);
+        var turns = TranscriptRenderer.Turns(path);
         var selected = tail is int n2 ? turns.TakeLast(n2).ToList() : turns;
+
+        var note = isLive ? ", still running — it may grow while you read" : "";
         if (selected.Count < turns.Count)
         {
-            Console.Error.WriteLine($"[sessions] last {selected.Count} of {turns.Count} turns from {s.Id} ({s.Harness})");
+            Console.Error.WriteLine($"[sessions] last {selected.Count} of {turns.Count} turns from {s.Id} ({s.Harness}{note})");
+        }
+        else if (isLive)
+        {
+            Console.Error.WriteLine($"[sessions] reading the live transcript of {s.Id} ({s.Harness}{note})");
         }
         Console.WriteLine(TranscriptRenderer.Format(selected));
         return 0;
@@ -113,7 +109,7 @@ public static class SessionCommand
 
     private static int Resume(string[] rest)
     {
-        var (id, harnessOverride) = ParseResumeArgs(rest);
+        var (id, harnessOverride, tail) = ParseResumeArgs(rest);
         var s = Find(id);
         var targetName = harnessOverride ?? s.Harness;
         var harness = Harness.Resolve(targetName);
@@ -125,40 +121,59 @@ public static class SessionCommand
             return ChildProcess.Run(argv, s.Cwd);
         }
 
-        if (s.TranscriptPath is null || !File.Exists(s.TranscriptPath))
-        {
-            throw new ContexterError($"session {s.Id} cannot be resumed natively and has no stored transcript to replay");
-        }
-        var rendered = TranscriptRenderer.Render(s.TranscriptPath);
+        // Same resolution as readout, so a session that is still running can be
+        // handed to another harness without quitting it first.
+        var (path, isLive) = ResolveTranscript(s);
+        var turns = TranscriptRenderer.Turns(path);
+        var selected = tail is int n ? turns.TakeLast(n).ToList() : turns;
+        var rendered = TranscriptRenderer.Format(selected);
+
         var bytes = Encoding.UTF8.GetByteCount(rendered);
         var cap = ReplayCapBytes();
         if (bytes > cap)
         {
             throw new ContexterError(
-                $"transcript renders to {bytes} bytes, over the replay cap of {cap} — "
-                + $"replay aborts rather than summarize; raise {ReplayCapEnv} to override");
+                $"transcript renders to {bytes} bytes, over the replay cap of {cap} — replay never "
+                + $"summarizes. Narrow it with --tail <n> ({turns.Count} turns available), or raise {ReplayCapEnv}.");
         }
+
+        var scope = selected.Count < turns.Count ? $"last {selected.Count} of {turns.Count} turns" : $"{bytes} bytes";
+        var live = isLive ? ", still running" : "";
         var primer = $"Here is the prior conversation, continue from here:\n\n{rendered}";
         var replayArgv = new[] { harness.Executable }.Concat(harness.ReplayArgs(primer)).ToArray();
-        Console.WriteLine($"[sessions] replayed {s.Id} into {targetName} ({bytes} bytes of transcript as opening prompt — lossy)");
+        Console.WriteLine($"[sessions] replayed {s.Id}{live} into {targetName} ({scope} as opening prompt — lossy)");
         return ChildProcess.Run(replayArgv, s.Cwd);
     }
 
-    private static (string Id, string? Harness) ParseResumeArgs(string[] rest)
+    private static (string Id, string? Harness, int? Tail) ParseResumeArgs(string[] rest)
     {
         string? id = null, harness = null;
+        int? tail = null;
         for (var i = 0; i < rest.Length; i++)
         {
             if (rest[i] == "--harness" && i + 1 < rest.Length)
             {
                 harness = rest[++i];
             }
+            else if (rest[i] == "--tail")
+            {
+                tail = RequireTail(rest, ref i);
+            }
             else
             {
                 id ??= rest[i];
             }
         }
-        return (RequireId(id), harness);
+        return (RequireId(id), harness, tail);
+    }
+
+    private static int RequireTail(string[] rest, ref int i)
+    {
+        if (i + 1 >= rest.Length || !int.TryParse(rest[++i], out var n) || n <= 0)
+        {
+            throw new ContexterError("--tail needs a positive number of turns");
+        }
+        return n;
     }
 
     private static string RequireId(string? id) =>
@@ -175,6 +190,35 @@ public static class SessionCommand
     /// </summary>
     private static Harness? Known(string name) =>
         Harness.All.FirstOrDefault(h => h.Name == name);
+
+    /// <summary>
+    /// The transcript to read: the captured copy if there is one, else — for a
+    /// session that has not exited yet — the one the harness is writing live.
+    /// Capture only happens after exec, so without this a running session could
+    /// never be read, which is most of the point of reading one at all.
+    /// </summary>
+    private static (string Path, bool IsLive) ResolveTranscript(Session s)
+    {
+        if (s.TranscriptPath is not null && File.Exists(s.TranscriptPath))
+        {
+            return (s.TranscriptPath, false);
+        }
+        if (s.Status != "running")
+        {
+            throw new ContexterError($"session {s.Id} has no captured transcript to read");
+        }
+
+        var harness = Known(s.Harness)
+            ?? throw new ContexterError($"session {s.Id} names unknown harness '{s.Harness}'");
+        if (harness.FindLiveTranscript(s.Cwd, s.CreatedUtc) is { } live)
+        {
+            return (live, true);
+        }
+        throw new ContexterError(
+            $"session {s.Id} is still running and {s.Harness} cannot be read live — "
+            + "its transcripts are not attributable to a working directory, so reading one "
+            + "could return a different project's conversation. Read it after the session exits.");
+    }
 
     /// <summary>
     /// A record still marked `running` whose wrapper process is gone reads as

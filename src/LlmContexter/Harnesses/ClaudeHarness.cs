@@ -35,6 +35,11 @@ public sealed class ClaudeHarness : Harness
         return written;
     }
 
+    /// <summary>Transcripts land in a per-cwd directory: the path with every non-alphanumeric character flattened to '-'.</summary>
+    private static string CwdDir(string cwd) =>
+        Path.Combine(Paths.Home, ".claude", "projects",
+            new string(cwd.Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray()));
+
     public override IEnumerable<string> FindSessionTranscripts(string cwd, DateTime sinceUtc)
     {
         var root = Path.Combine(Paths.Home, ".claude", "projects");
@@ -42,15 +47,30 @@ public sealed class ClaudeHarness : Harness
         {
             return Enumerable.Empty<string>();
         }
-        // Transcripts land in a per-cwd directory whose name is the path with
-        // every non-alphanumeric character flattened to '-'. Search only that
-        // directory when it exists so concurrent sessions elsewhere aren't
-        // swept up; fall back to the whole tree if the slug guess misses.
-        var slug = new string(cwd.Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray());
-        var cwdDir = Path.Combine(root, slug);
+        // Search only this cwd's directory when it exists so concurrent sessions
+        // elsewhere aren't swept up; fall back to the whole tree if the slug guess
+        // misses. Safe here because the caller bounds results by the launch window.
+        var cwdDir = CwdDir(cwd);
         var searchRoot = Directory.Exists(cwdDir) ? cwdDir : root;
         return Directory.GetFiles(searchRoot, "*.jsonl", SearchOption.AllDirectories)
             .Where(f => File.GetLastWriteTimeUtc(f) >= sinceUtc);
+    }
+
+    /// <summary>
+    /// Strict live lookup: this cwd's directory only, never the whole tree, so a
+    /// hit provably belongs to a session started here. Among several, the one
+    /// whose file was created closest to the session's start.
+    /// </summary>
+    public override string? FindLiveTranscript(string cwd, DateTime startedUtc)
+    {
+        var dir = CwdDir(cwd);
+        if (!Directory.Exists(dir))
+        {
+            return null;
+        }
+        return Directory.GetFiles(dir, "*.jsonl")
+            .OrderBy(f => Math.Abs((File.GetCreationTimeUtc(f) - startedUtc).Ticks))
+            .FirstOrDefault();
     }
 
     // The transcript filename is the session id (<session-id>.jsonl).

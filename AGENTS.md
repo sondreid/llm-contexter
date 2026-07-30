@@ -1,3 +1,4 @@
+<!-- llm-contexter:begin (managed by llm-contexter — edit the canonical copy, not this block) -->
 # llm-contexter
 
 .NET 10 console app that keeps one canonical set of LLM **userrules**,
@@ -75,3 +76,10 @@ everything is testable in a throwaway `HOME`.
 
 More detail: [.claude/docs/design.md](.claude/docs/design.md),
 [.claude/docs/adding-a-harness.md](.claude/docs/adding-a-harness.md).
+
+## Project docs
+- .claude/docs/testing.md
+- .claude/docs/design.md
+- .claude/docs/adding-a-harness.md
+- .claude/docs/CLAUDE.md
+<!-- llm-contexter:end -->

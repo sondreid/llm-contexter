@@ -16,7 +16,8 @@ public abstract class Harness
     /// Every harness llm-contexter knows about. The one registry: dispatch,
     /// sync, status and agents mode all read it.
     /// </summary>
-    public static readonly Harness[] All = { new ClaudeHarness(), new CodexHarness(), new GrokHarness() };
+    public static readonly Harness[] All =
+        { new ClaudeHarness(), new CodexHarness(), new CursorHarness(), new GrokHarness() };
 
     public static Harness Resolve(string? name) =>
         All.FirstOrDefault(h => h.Name == name)
@@ -29,8 +30,14 @@ public abstract class Harness
     public abstract string Name { get; }
     public virtual string Executable => Name;
 
-    /// <summary>The harness's native global rules file (e.g. ~/.claude/CLAUDE.md).</summary>
-    public abstract string RulesFile { get; }
+    /// <summary>
+    /// The harness's native global rules file (e.g. ~/.claude/CLAUDE.md), or
+    /// **null** when the harness has no file-based global rules at all — cursor
+    /// keeps user rules in its app settings, so there is nothing on disk to
+    /// write. Kept abstract rather than defaulting to null so a new harness has
+    /// to state which it is instead of silently getting no rules sync.
+    /// </summary>
+    public abstract string? RulesFile { get; }
 
     /// <summary>
     /// Repo-relative file where this harness reads project-level rules. Project
@@ -72,6 +79,18 @@ public abstract class Harness
     /// harness produced — used for native resume. Default: unknown (replay only).
     /// </summary>
     public virtual string? TryExtractSessionId(string transcriptPath) => null;
+
+    /// <summary>
+    /// The transcript this harness is writing *right now* for a session started
+    /// in <paramref name="cwd"/> at <paramref name="startedUtc"/> — used to read a
+    /// session that has not exited yet, before capture has copied anything.
+    ///
+    /// Must be **strict**: return null rather than a guess. Unlike
+    /// <see cref="FindSessionTranscripts"/>, which post-exec capture bounds by the
+    /// launch window, a live read has no such bound, so a loose match could hand
+    /// back a different project's conversation. Default: unsupported.
+    /// </summary>
+    public virtual string? FindLiveTranscript(string cwd, DateTime startedUtc) => null;
 
     /// <summary>
     /// Argv (after <see cref="Executable"/>) that opens the harness interactively
