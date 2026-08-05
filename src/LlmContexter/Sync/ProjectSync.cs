@@ -36,8 +36,7 @@ public static class ProjectSync
         var docs = PlanDocs(project, repoRoot);
         if (docs.Count > 0)
         {
-            content += "\n\n## Project docs\n" +
-                string.Join('\n', docs.Select(d => $"- {d.IndexEntry}"));
+            content += "\n\n" + DocsIndex.Build(docs.Select(d => d.IndexEntry));
         }
 
         var state = SyncState.Load($"project-{project.Name}");

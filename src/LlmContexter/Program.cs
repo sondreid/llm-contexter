@@ -343,12 +343,12 @@ public static class Program
             case var name when rest.ElementAtOrDefault(1) == "sync":
                 var project = store.Get(name)
                     ?? throw new ContexterError($"unknown project '{name}' — create it first with 'llm-contexter project {name}'");
-                var force = rest.Skip(2).Any(a => a is "--force" or "--yes");
+                var force = ParseForce(rest.Skip(2), $"project {name} sync");
                 ProjectSync.Sync(project, FindRepoRoot(Directory.GetCurrentDirectory()), Harness.All, force);
                 return 0;
 
             case var name when rest.ElementAtOrDefault(1) == "import":
-                var importForce = rest.Skip(2).Any(a => a is "--force" or "--yes");
+                var importForce = ParseForce(rest.Skip(2), $"project {name} import");
                 ProjectImport.Import(name, FindRepoRoot(Directory.GetCurrentDirectory(), requireGit: true), Harness.All, importForce);
                 return 0;
 
@@ -366,6 +366,27 @@ public static class Program
             default:
                 throw new ContexterError("usage: llm-contexter project <name> [sync] | project list");
         }
+    }
+
+    /// <summary>
+    /// The override flag, rejecting anything else. A swallowed argument reads as a
+    /// harness or scope the command silently ignored, so it is an error rather than
+    /// a no-op.
+    /// </summary>
+    private static bool ParseForce(IEnumerable<string> args, string command)
+    {
+        var force = false;
+        foreach (var arg in args)
+        {
+            if (arg is "--force" or "--yes")
+            {
+                force = true;
+                continue;
+            }
+            throw new ContexterError(
+                $"unknown argument '{arg}' for '{command}' — only --force/--yes are accepted");
+        }
+        return force;
     }
 
     /// <summary>Walk up from cwd to the enclosing git root, matching how the harnesses discover project docs.</summary>

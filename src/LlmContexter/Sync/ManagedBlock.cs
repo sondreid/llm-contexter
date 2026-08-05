@@ -34,6 +34,19 @@ public static class ManagedBlock
         return found ? before + after.TrimStart('\n') : existing;
     }
 
+    /// <summary>
+    /// Drops any line that is one of our markers. A file edited by hand or by a
+    /// harness can end up with duplicated or nested markers, and import must never
+    /// carry marker text into the canonical store copy, where the next sync would
+    /// wrap it in yet another block.
+    /// </summary>
+    public static string RemoveMarkerLines(string content) =>
+        string.Join('\n', content.Split('\n').Where(line =>
+        {
+            var trimmed = line.Trim();
+            return !trimmed.StartsWith(BeginPrefix, StringComparison.Ordinal) && trimmed != End;
+        })).Trim();
+
     /// <summary>Returns the content inside the managed block, or null if absent.</summary>
     public static string? Extract(string existing)
     {
@@ -46,7 +59,7 @@ public static class ManagedBlock
         return existing[bodyStart..end].Trim();
     }
 
-    private static (string Before, string After, bool Found) Split(string existing)
+    internal static (string Before, string After, bool Found) Split(string existing)
     {
         var (begin, end) = Find(existing);
         if (begin < 0)
