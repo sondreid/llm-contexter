@@ -7,7 +7,7 @@ public sealed record Session(
     string Id,
     string Harness,
     string? NativeSessionId,
-    string Kind,            // launch | agent-base | agent-sub
+    string Kind,            // launch | continuation | agent-base | agent-sub
     string? Parent,
     string? Model,
     string Cwd,

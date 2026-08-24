@@ -45,15 +45,17 @@ public static class SessionsSkill
 
         ## Hand a session to another harness
 
-        `llm-contexter sessions resume <id> --harness codex [--tail <n>]` starts codex
-        with that session's conversation as its opening prompt. It works on a running
-        session too, so it covers "continue this work over in codex".
+        `llm-contexter sessions resume <id>` uses native resume when the original
+        harness supports it. Add `--fresh` to bypass the original harness context and
+        start a new tracked session with the rendered conversation as its opening
+        prompt. `--harness codex` selects another harness and inherently uses replay.
 
         **You cannot run this yourself usefully** — it starts an interactive CLI, and
         anything you launch from a tool call has no terminal for the user to type into.
         Give the user the command to run instead.
 
-        Use `--tail` when the session is long; without it, replay refuses rather than
+        Use `--fresh --tail <n>` when the session is long. Native resume rejects
+        `--tail` instead of ignoring it. Without `--tail`, replay refuses rather than
         truncate once the rendered transcript exceeds the size cap.
 
         ## Rules

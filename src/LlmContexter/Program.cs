@@ -77,7 +77,7 @@ public static class Program
               sessions show <id>                      one session's metadata
               sessions readout <id> [--tail <n>]      print its conversation, running or finished
               sessions resume <id> [--harness <name>] native resume, else transcript replay
-                                     [--tail <n>]     replay only the last <n> turns
+                                     [--fresh] [--tail <n>]
 
             agents
               agents "<prompt>"                       route to a small/medium/large model
@@ -92,32 +92,43 @@ public static class Program
     private static int CmdLaunch(string name, string[] harnessArgs)
     {
         var harness = Harness.Resolve(name);
+        var (projectName, forwardArgs) = ExtractProjectArg(harnessArgs);
+        return LaunchHarness(harness, forwardArgs, Directory.GetCurrentDirectory(), projectName);
+    }
+
+    /// <summary>
+    /// The tracked interactive launch lifecycle shared by direct launches and
+    /// fresh session continuations.
+    /// </summary>
+    internal static int LaunchHarness(Harness harness, string[] harnessArgs, string cwd,
+        string? projectName, string? parent = null, string kind = "launch")
+    {
+        if (!Directory.Exists(cwd))
+        {
+            throw new ContexterError($"session working directory no longer exists: {cwd}");
+        }
+
         SyncEngine.Sync(harness, SyncPlan.Build(Store));
 
-        // `project=<name>` is a wrapper arg (consumed, never forwarded to the harness):
-        // materialize that project into the current repo before launch. Interactive
-        // only, so its override prompt can't block a headless session (Invariant #5).
-        var (projectName, forwardArgs) = ExtractProjectArg(harnessArgs);
         if (projectName is not null)
         {
             var project = new ProjectStore().Get(projectName)
                 ?? throw new ContexterError($"unknown project '{projectName}' — create it first with 'llm-contexter project {projectName}'");
-            ProjectSync.Sync(project, FindRepoRoot(Directory.GetCurrentDirectory()), new[] { harness }, force: false);
+            ProjectSync.Sync(project, FindRepoRoot(cwd), new[] { harness }, force: false);
         }
 
         // Small skew so filesystem timestamp granularity can't miss a transcript.
         var startUtc = DateTime.UtcNow.AddSeconds(-2);
-        var cwd = Directory.GetCurrentDirectory();
-        var sessionId = BeginLaunchSession(harness, cwd, projectName, startUtc);
+        var sessionId = BeginLaunchSession(harness, cwd, projectName, parent, kind, startUtc);
 
-        var argv = new[] { harness.Executable }.Concat(forwardArgs).ToArray();
+        var argv = new[] { harness.Executable }.Concat(harnessArgs).ToArray();
         var env = sessionId is null
             ? null
             : new Dictionary<string, string> { [RegistrySessionEnv] = sessionId };
-        var exitCode = ChildProcess.Run(argv, notFoundHint: $" — is {harness.Name} installed?", env: env);
+        var exitCode = ChildProcess.Run(argv, cwd, $" — is {harness.Name} installed?", env);
 
         var captured = Memories.SessionCapture.Capture(harness, cwd, startUtc, exitCode);
-        CompleteLaunchSession(sessionId, harness, cwd, projectName, startUtc, exitCode, captured);
+        CompleteLaunchSession(sessionId, harness, cwd, projectName, parent, kind, startUtc, exitCode, captured);
         return exitCode;
     }
 
@@ -131,7 +142,8 @@ public static class Program
     /// JSON only (Invariant #4). Never throws — returns null if the write failed,
     /// and the launch proceeds without a live handle.
     /// </summary>
-    private static string? BeginLaunchSession(Harness harness, string cwd, string? project, DateTime startUtc)
+    private static string? BeginLaunchSession(Harness harness, string cwd, string? project,
+        string? parent, string kind, DateTime startUtc)
     {
         try
         {
@@ -140,8 +152,8 @@ public static class Program
                 Id: id,
                 Harness: harness.Name,
                 NativeSessionId: null,
-                Kind: "launch",
-                Parent: null,
+                Kind: kind,
+                Parent: parent,
                 Model: null,
                 Cwd: cwd,
                 Project: project,
@@ -165,7 +177,8 @@ public static class Program
     /// pre-write costs the live handle, not the history.
     /// </summary>
     private static void CompleteLaunchSession(string? sessionId, Harness harness, string cwd, string? project,
-        DateTime startUtc, int exitCode, IReadOnlyList<Memories.SessionCapture.CapturedTranscript> captured)
+        string? parent, string kind, DateTime startUtc, int exitCode,
+        IReadOnlyList<Memories.SessionCapture.CapturedTranscript> captured)
     {
         try
         {
@@ -176,8 +189,8 @@ public static class Program
                 Id: sessionId ?? SessionStore.NewId(),
                 Harness: harness.Name,
                 NativeSessionId: primary is null ? null : harness.TryExtractSessionId(primary.NativePath),
-                Kind: "launch",
-                Parent: null,
+                Kind: kind,
+                Parent: parent,
                 Model: null,
                 Cwd: cwd,
                 Project: project,

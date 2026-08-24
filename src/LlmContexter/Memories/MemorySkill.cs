@@ -43,7 +43,7 @@ public static class MemorySkill
 
         Add `--project <repo-dirname>` when the memory only applies to one repo
         (repo-dirname = the git root's directory name). Saving automatically re-syncs
-        the memory index and this skill to every harness.
+        the available skills to every harness. Memory content is never added to rules.
 
         ## Rules
 

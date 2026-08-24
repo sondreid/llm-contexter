@@ -197,8 +197,8 @@ public static class MemoryCommand
     }
 
     /// <summary>
-    /// A memory changed — push the new index (and the skill, on first run) to
-    /// every harness. Best-effort per harness: when save runs from inside a
+    /// A memory changed — ensure the built-in skills are available to every
+    /// harness. Best-effort per harness: when save runs from inside a
     /// sandboxed session (e.g. codex makes ~/.codex read-only), that harness's
     /// files are unwritable here, but the next launch re-syncs them anyway.
     /// </summary>

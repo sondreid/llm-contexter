@@ -78,29 +78,6 @@ public sealed class MemoryStore
     public static bool InScope(Memory memory, string? repoName) =>
         memory.Scope == GlobalScope || memory.Scope == $"project:{repoName}";
 
-    /// <summary>
-    /// The memories section injected into every harness's managed rules block, or
-    /// null when there are no memories yet. The rules file is global, so all
-    /// scopes are listed; the scope tag tells the model what applies where.
-    /// </summary>
-    public string? RulesSection()
-    {
-        var memories = List();
-        if (memories.Count == 0)
-        {
-            return null;
-        }
-        var lines = memories.Select(m =>
-            $"- {m.Name} — {m.Description ?? "(no description)"}{(m.Scope == GlobalScope ? "" : $" [{m.Scope}]")}");
-        return "## Memories (cross-harness, via llm-contexter)\n\n"
-            + "Distilled knowledge from earlier sessions, shared by every harness (coding\n"
-            + "CLI) on this machine. Read one with `llm-contexter memory show <name>`; discover more with\n"
-            + "`llm-contexter memory list` or `memory search \"<query>\"`. Save durable new\n"
-            + "findings with `llm-contexter memory save <name> --desc \"<one line>\"` (body on\n"
-            + "stdin). Entries tagged [project:<repo>] only apply inside that repo.\n\n"
-            + string.Join("\n", lines);
-    }
-
     /// <summary>Regenerates the human-readable MEMORY.md index.</summary>
     public void RewriteIndex()
     {

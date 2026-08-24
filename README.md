@@ -2,11 +2,11 @@
 
 A **harness** is a coding CLI you run: Claude Code, Codex, Cursor, Grok.
 
-One set of **userrules**, **skills**, and **memories**, maintained in one place
-and synced to every harness you use. The CLI is a thin wrapper: run
-`llm-contexter claude` and it makes sure claude has your latest rules, skills,
-and memory index before launching it — and captures the session transcript when
-it exits.
+One set of **userrules**, **skills**, and **memories**, maintained in one place.
+Rules and skills are synced to every harness you use; memories stay in the shared
+store and are recalled on demand. The CLI is a thin wrapper: run
+`llm-contexter claude` and it makes sure claude has your latest rules and skills
+before launching it, then captures the session transcript when it exits.
 
 ## Status
 
@@ -100,11 +100,11 @@ llm-contexter codex --model gpt-5
 | `llm-contexter project <name> import` | Run inside a repo: pull that repo's project docs back into the store (repo → store) |
 | `llm-contexter project list` | List project doc sets |
 | `llm-contexter memory list\|search <q>\|show <name>` | Recall cross-harness memories ([docs](docs/memories.md)) |
-| `llm-contexter memory save <name> --desc <d>` | Save a memory (body on stdin) and push the index to every harness |
+| `llm-contexter memory save <name> --desc <d>` | Save a memory (body on stdin) |
 | `llm-contexter memory sessions list\|prune` | Inspect or clean captured session transcripts |
 | `llm-contexter sessions list [--all]` | Tracked sessions, newest first (20 by default) |
 | `llm-contexter sessions readout <id> [--tail <n>]` | Print another session's conversation as text |
-| `llm-contexter sessions resume <id> [--harness <name>]` | Native resume, else transcript replay into another harness |
+| `llm-contexter sessions resume <id> [--harness <name>] [--fresh] [--tail <n>]` | Native resume by default; `--fresh` starts a new tracked session from the transcript |
 | `llm-contexter sessions handoff <harness>` | Register a briefing for another harness (body on stdin); prints the launch line |
 | `llm-contexter <harness> handoff=last` | Open that harness on the briefing handed to it |
 | `llm-contexter agents "<prompt>"` | Route a task to a small/medium/large model and run it, tracked in SQLite ([docs](docs/agents.md)) |
@@ -121,7 +121,7 @@ The canonical store lives in `~/.llm-contexter/`:
 ├── skills/
 │   └── <name>/SKILL.md   # one directory per skill (Claude-style layout)
 ├── memories/
-│   ├── <name>.md         # cross-harness briefings, indexed into every harness's rules
+│   ├── <name>.md         # cross-harness briefings, recalled on demand
 │   └── sessions/         # transcripts captured when a wrapped CLI exits
 ├── sessions/<id>.json    # session registry: every launch and agent run
 ├── handoffs/<id>.md      # pending briefings, consumed once on launch
@@ -200,14 +200,14 @@ either end:
 llm-contexter memory save staging-db --desc "staging Postgres is on port 5433" <<'EOF'
 The staging Postgres database listens on 5433, not the default 5432.
 EOF
-# → saved to the store, index re-synced into claude/codex/grok immediately
+# → saved to the shared store
 ```
 
 A built-in `memory` skill (synced like any other skill, `/memory` in codex)
-teaches every model the commands, and the one-line index in each harness's rules
-file tells it what's there. Sessions launched through the wrapper also get
-their raw transcript captured to `memories/sessions/` on exit, for future
-distillation. Full reference: [docs/memories.md](docs/memories.md).
+teaches models to list and load memories when needed. Memory names, descriptions,
+and bodies are not added to global or project rules. Sessions launched through
+the wrapper also get their raw transcript captured to `memories/sessions/` on
+exit, for future distillation. Full reference: [docs/memories.md](docs/memories.md).
 
 ## Sessions and handoffs
 
@@ -230,6 +230,12 @@ conversation.
 
 A built-in `sessions` skill teaches every harness those commands, so a model can
 pull up what another agent concluded without you copying anything.
+
+`sessions resume <id>` uses the harness's native resume when possible. Add
+`--fresh` to bypass native state and start a new tracked session from the
+rendered user/assistant turns. The new session runs in the source working
+directory, records the source as its parent, and can limit replay with
+`--tail <n>`. A native resume rejects `--tail` instead of ignoring it.
 
 **Handing work to another harness.** From inside a session, the model writes a
 briefing — not a transcript dump — and registers it:
