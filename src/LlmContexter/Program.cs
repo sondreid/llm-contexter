@@ -441,8 +441,14 @@ public static class Program
             var rulesState = harness.RulesFile is null ? "rules: project-level only" : "rules: not synced";
             if (expectedBlock is not null && harness.RulesFile is { } rulesFile && File.Exists(rulesFile))
             {
-                var current = ManagedBlock.Extract(File.ReadAllText(rulesFile));
-                rulesState = current == expectedBlock.Trim() ? "rules: in sync" : "rules: stale (run sync)";
+                var rulesText = File.ReadAllText(rulesFile);
+                var current = ManagedBlock.Extract(rulesText);
+                var unmanagedSuffix = string.IsNullOrWhiteSpace(ManagedBlock.Strip(rulesText))
+                    ? ""
+                    : ", unmanaged";
+                rulesState = current == expectedBlock.Trim()
+                    ? $"rules: in sync{unmanagedSuffix}"
+                    : $"rules: stale (run sync){unmanagedSuffix}";
             }
             var skillState = harness.SupportsSkills
                 ? $"skills: {SyncState.Load(harness.Name).Files.Count} file(s) synced"

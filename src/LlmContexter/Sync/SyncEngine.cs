@@ -61,6 +61,12 @@ public static class SyncEngine
 
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var existing = File.Exists(path) ? File.ReadAllText(path) : null;
+        if (existing is not null && !string.IsNullOrWhiteSpace(ManagedBlock.Strip(existing)))
+        {
+            Console.Error.WriteLine(
+                $"[{harness.Name}] warning: {path} contains unmanaged rules outside the llm-contexter block — " +
+                $"{harness.Name} loads them in addition to synced userrules");
+        }
         var updated = ManagedBlock.Upsert(existing, rules);
         if (updated == existing)
         {
