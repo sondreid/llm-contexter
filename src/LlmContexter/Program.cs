@@ -74,6 +74,7 @@ public static class Program
 
             sessions
               sessions list [--all]                   tracked sessions, newest first
+              sessions active                         sessions whose wrapper is alive: where, activity, native id
               sessions show <id>                      one session's metadata
               sessions readout <id> [--tail <n>]      print its conversation, running or finished
               sessions resume <id> [--harness <name>] native resume, else transcript replay

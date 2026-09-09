@@ -54,6 +54,39 @@ public sealed class CodexHarness : Harness
             .Where(f => File.GetLastWriteTimeUtc(f) >= sinceUtc);
     }
 
+    /// <summary>
+    /// Strict live lookup: a rollout's first line is a session_meta event whose
+    /// payload records the cwd codex was started in, so only rollouts written
+    /// for exactly this cwd qualify. Among several (a subagent thread shares its
+    /// parent's cwd), the one created closest to the session's start.
+    /// </summary>
+    public override string? FindLiveTranscript(string cwd, DateTime startedUtc) =>
+        FindSessionTranscripts(cwd, startedUtc)
+            .Where(f => RolloutCwd(f) == cwd)
+            .OrderBy(f => Math.Abs((File.GetCreationTimeUtc(f) - startedUtc).Ticks))
+            .FirstOrDefault();
+
+    private static string? RolloutCwd(string rollout)
+    {
+        try
+        {
+            using var reader = new StreamReader(rollout);
+            if (reader.ReadLine() is not { } first)
+            {
+                return null;
+            }
+            using var doc = JsonDocument.Parse(first);
+            return doc.RootElement.TryGetProperty("payload", out var payload)
+                   && payload.TryGetProperty("cwd", out var cwd)
+                ? cwd.GetString()
+                : null;
+        }
+        catch (Exception e) when (e is JsonException or IOException)
+        {
+            return null;
+        }
+    }
+
     // Rollout filenames embed the thread id: rollout-<timestamp>-<uuid>.jsonl.
     public override string? TryExtractSessionId(string transcriptPath)
     {

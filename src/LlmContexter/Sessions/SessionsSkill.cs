@@ -30,6 +30,9 @@ public static class SessionsSkill
         ## Read another session
 
         - `llm-contexter sessions list` — recent sessions: id, harness, status, where they ran
+        - `llm-contexter sessions active` — sessions whose wrapper is alive right now: where
+          they run, when their transcript was last written, and their native session id.
+          This is a check against live processes and transcripts, not a stored status.
         - `llm-contexter sessions readout <id> --tail 40` — the last 40 turns as text
         - `llm-contexter sessions readout <id>` — the whole conversation
 
@@ -39,9 +42,9 @@ public static class SessionsSkill
 
         This works on a session that is **still running** — useful for seeing what
         another agent is doing right now, in another terminal. The output is labelled
-        as live, and it may have grown by the time you act on it. Claude sessions can
-        be read live; codex sessions cannot and must be read after they exit (the
-        command says so if you try).
+        as live, and it may have grown by the time you act on it. Claude and codex
+        sessions can be read live; when no transcript can be attributed to the
+        session's working directory the command refuses rather than guess.
 
         ## Hand a session to another harness
 

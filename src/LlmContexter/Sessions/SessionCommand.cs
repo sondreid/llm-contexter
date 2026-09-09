@@ -19,12 +19,13 @@ public static class SessionCommand
     private const int DefaultListLimit = 20;
 
     private const string UsageText =
-        "usage: llm-contexter sessions list [--all] | show <id> | readout <id> [--tail <n>]\n" +
+        "usage: llm-contexter sessions list [--all] | active | show <id> | readout <id> [--tail <n>]\n" +
         "       llm-contexter sessions resume <id> [--harness <name>] [--fresh] [--tail <n>]";
 
     public static int Run(string[] rest) => rest.ElementAtOrDefault(0) switch
     {
         "list" or null => List(all: rest.Contains("--all")),
+        "active" => Active(),
         "show" => Show(RequireId(rest.ElementAtOrDefault(1))),
         "readout" => Readout(rest[1..]),
         "resume" => Resume(rest[1..]),
@@ -43,8 +44,7 @@ public static class SessionCommand
         Console.WriteLine($"  {"id",-20} {"harness",-8} {"kind",-11} {"status",-8} {"model",-24} {"resume",-7} where");
         foreach (var s in shown)
         {
-            var where = s.Project is not null ? $"project:{s.Project}" : s.Cwd;
-            Console.WriteLine($"  {s.Id,-20} {s.Harness,-8} {s.Kind,-11} {EffectiveStatus(s),-8} {s.Model ?? "-",-24} {ResumeTier(s),-7} {where}");
+            Console.WriteLine($"  {s.Id,-20} {s.Harness,-8} {s.Kind,-11} {EffectiveStatus(s),-8} {s.Model ?? "-",-24} {ResumeTier(s),-7} {Where(s)}");
         }
         var hidden = sessions.Count - shown.Count;
         if (hidden > 0)
@@ -52,6 +52,56 @@ public static class SessionCommand
             Console.WriteLine($"  ({hidden} older session(s) — use --all)");
         }
         return 0;
+    }
+
+    /// <summary>
+    /// Sessions whose wrapper process is alive right now, cross-referenced with
+    /// the transcript the harness is writing for them: when it was last written
+    /// and which native session id it carries. Records marked running whose
+    /// wrapper is gone are counted, not listed.
+    /// </summary>
+    private static int Active()
+    {
+        var running = new SessionStore().List().Where(s => s.Status == "running").ToList();
+        var live = running.Where(IsLive).ToList();
+        if (live.Count == 0)
+        {
+            Console.WriteLine("no active sessions");
+        }
+        else
+        {
+            Console.WriteLine($"  {"id",-20} {"harness",-8} {"kind",-11} {"pid",-6} {"started",-7} {"activity",-8} {"native sid",-36} where");
+        }
+        foreach (var s in live)
+        {
+            var harness = Known(s.Harness);
+            var transcript = harness?.FindLiveTranscript(s.Cwd, s.CreatedUtc);
+            var activity = transcript is null ? "-" : Age(File.GetLastWriteTimeUtc(transcript));
+            var sid = transcript is null ? null : harness?.TryExtractSessionId(transcript);
+            Console.WriteLine($"  {s.Id,-20} {s.Harness,-8} {s.Kind,-11} {s.Pid,-6} {Age(s.CreatedUtc),-7} {activity,-8} {sid ?? "-",-36} {Where(s)}");
+        }
+        var stale = running.Count - live.Count;
+        if (stale > 0)
+        {
+            Console.WriteLine($"  ({stale} stale record(s) still marked running whose wrapper is gone — sessions list shows them as stale)");
+        }
+        return 0;
+    }
+
+    private static string Where(Session s) => s.Project is not null ? $"project:{s.Project}" : s.Cwd;
+
+    private static string Age(DateTime utc)
+    {
+        var span = DateTime.UtcNow - utc;
+        if (span < TimeSpan.FromMinutes(1))
+        {
+            return $"{Math.Max(0, (int)span.TotalSeconds)}s";
+        }
+        if (span < TimeSpan.FromHours(1))
+        {
+            return $"{(int)span.TotalMinutes}m";
+        }
+        return span < TimeSpan.FromDays(1) ? $"{(int)span.TotalHours}h" : $"{(int)span.TotalDays}d";
     }
 
     private static int Readout(string[] rest)
@@ -232,18 +282,22 @@ public static class SessionCommand
             return (live, true);
         }
         throw new ContexterError(
-            $"session {s.Id} is still running and {s.Harness} cannot be read live — "
-            + "its transcripts are not attributable to a working directory, so reading one "
-            + "could return a different project's conversation. Read it after the session exits.");
+            $"session {s.Id} is still running and cannot be read live — no {s.Harness} transcript "
+            + $"is attributable to {s.Cwd}, and guessing could return a different project's "
+            + "conversation. Read it after the session exits.");
     }
 
     /// <summary>
-    /// A record still marked `running` whose wrapper process is gone reads as
-    /// `stale` — the wrapper is resident for the whole session, so its death
-    /// ends the session. Display-only: read commands never rewrite the store.
+    /// A running record whose wrapper is alive. The wrapper is resident for the
+    /// whole session, so its death ends the session; a pid that now belongs to a
+    /// process started after the session was registered has been reused and does
+    /// not count. Display-only: read commands never rewrite the store.
     /// </summary>
+    private static bool IsLive(Session s) =>
+        s.Status == "running" && s.Pid is int pid && ChildProcess.IsAlive(pid, s.CreatedUtc);
+
     private static string EffectiveStatus(Session s) =>
-        s.Status == "running" && s.Pid is int pid && !ChildProcess.IsAlive(pid) ? "stale" : s.Status;
+        s.Status == "running" && !IsLive(s) ? "stale" : s.Status;
 
     private static string ResumeTier(Session s)
     {

@@ -50,17 +50,37 @@ public static class ChildProcess
     }
 
     /// <summary>
-    /// True if a process with this id is still running. Lives here rather than in
-    /// Agents/ so the sessions path can check liveness without pulling in the
-    /// SQLite namespace (Invariant #4).
+    /// True if a process with this id is still running. With
+    /// <paramref name="startedBeforeUtc"/>, a process that started after that
+    /// instant is a reused pid, not ours, and reads as dead — as does one whose
+    /// start time cannot be read (another user's process; we never started it).
+    /// Lives here rather than in Agents/ so the sessions path can check liveness
+    /// without pulling in the SQLite namespace (Invariant #4).
     /// </summary>
-    public static bool IsAlive(int pid)
+    public static bool IsAlive(int pid, DateTime? startedBeforeUtc = null)
     {
         try
         {
-            return !Process.GetProcessById(pid).HasExited;
+            var process = Process.GetProcessById(pid);
+            if (process.HasExited)
+            {
+                return false;
+            }
+            return startedBeforeUtc is null || StartedBefore(process, startedBeforeUtc.Value);
         }
         catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static bool StartedBefore(Process process, DateTime limitUtc)
+    {
+        try
+        {
+            return process.StartTime.ToUniversalTime() <= limitUtc.AddMinutes(1);
+        }
+        catch (Exception e) when (e is InvalidOperationException or Win32Exception)
         {
             return false;
         }
