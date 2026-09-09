@@ -11,30 +11,39 @@ namespace LlmContexter.Sessions;
 /// the stored transcript as an opening prompt. `--fresh` forces the replay path
 /// into a new tracked continuation. Over-cap transcripts abort — no summarization.
 /// </summary>
-public static class SessionCommand
+internal static class SessionCommand
 {
+    /// <summary>The one place `sessions` syntax is written: thrown on a usage error, and composed into the top-level help.</summary>
+    internal const string Syntax =
+        """
+          sessions list [--all]                   tracked sessions, newest first
+          sessions active                         live sessions: where they run, activity, native id
+          sessions show <id>                      one session's metadata
+          sessions readout <id> [--tail <n>]      print its conversation, running or finished
+          sessions resume <id> [--harness <name>] [--fresh] [--tail <n>]
+                                                  native resume, else transcript replay
+        """;
+
+    private const string UsageText = "usage:\n" + Syntax;
+
     private const string ReplayCapEnv = "LLM_CONTEXTER_REPLAY_MAX_BYTES";
     private const int DefaultReplayCapBytes = 200_000;
 
     private const int DefaultListLimit = 20;
 
-    private const string UsageText =
-        "usage: llm-contexter sessions list [--all] | active | show <id> | readout <id> [--tail <n>]\n" +
-        "       llm-contexter sessions resume <id> [--harness <name>] [--fresh] [--tail <n>]";
-
     public static int Run(string[] rest) => rest.ElementAtOrDefault(0) switch
     {
         "list" or null => List(all: rest.Contains("--all")),
         "active" => Active(),
-        "show" => Show(RequireId(rest.ElementAtOrDefault(1))),
-        "readout" => Readout(rest[1..]),
-        "resume" => Resume(rest[1..]),
+        "show" => Show(Args.Parse(rest[1..], UsageText, Array.Empty<string>(), Array.Empty<string>()).One(UsageText)),
+        "readout" => Readout(Args.Parse(rest[1..], UsageText, new[] { "--tail" }, Array.Empty<string>())),
+        "resume" => Resume(Args.Parse(rest[1..], UsageText, new[] { "--harness", "--tail" }, new[] { "--fresh" })),
         _ => throw new ContexterError(UsageText),
     };
 
     private static int List(bool all)
     {
-        var sessions = new SessionStore().List();
+        var sessions = SessionStore.List();
         if (sessions.Count == 0)
         {
             Console.WriteLine($"no sessions yet — launch a harness through llm-contexter to record one ({Paths.SessionsDir})");
@@ -44,7 +53,7 @@ public static class SessionCommand
         Console.WriteLine($"  {"id",-20} {"harness",-8} {"kind",-11} {"status",-8} {"model",-24} {"resume",-7} where");
         foreach (var s in shown)
         {
-            Console.WriteLine($"  {s.Id,-20} {s.Harness,-8} {s.Kind,-11} {EffectiveStatus(s),-8} {s.Model ?? "-",-24} {ResumeTier(s),-7} {Where(s)}");
+            Console.WriteLine($"  {s.Id,-20} {s.Harness,-8} {s.Kind,-11} {EffectiveStatus(s),-8} {s.Model ?? "-",-24} {ResumeTier(s),-7} {ProjectOrCwd(s)}");
         }
         var hidden = sessions.Count - shown.Count;
         if (hidden > 0)
@@ -62,7 +71,7 @@ public static class SessionCommand
     /// </summary>
     private static int Active()
     {
-        var running = new SessionStore().List().Where(s => s.Status == "running").ToList();
+        var running = SessionStore.List().Where(s => s.Status == SessionStatus.Running).ToList();
         var live = running.Where(IsLive).ToList();
         if (live.Count == 0)
         {
@@ -74,11 +83,11 @@ public static class SessionCommand
         }
         foreach (var s in live)
         {
-            var harness = Known(s.Harness);
+            var harness = KnownHarness(s.Harness);
             var transcript = harness?.FindLiveTranscript(s.Cwd, s.CreatedUtc);
             var activity = transcript is null ? "-" : Age(File.GetLastWriteTimeUtc(transcript));
             var sid = transcript is null ? null : harness?.TryExtractSessionId(transcript);
-            Console.WriteLine($"  {s.Id,-20} {s.Harness,-8} {s.Kind,-11} {s.Pid,-6} {Age(s.CreatedUtc),-7} {activity,-8} {sid ?? "-",-36} {Where(s)}");
+            Console.WriteLine($"  {s.Id,-20} {s.Harness,-8} {s.Kind,-11} {s.Pid,-6} {Age(s.CreatedUtc),-7} {activity,-8} {sid ?? "-",-36} {ProjectOrCwd(s)}");
         }
         var stale = running.Count - live.Count;
         if (stale > 0)
@@ -88,39 +97,10 @@ public static class SessionCommand
         return 0;
     }
 
-    private static string Where(Session s) => s.Project is not null ? $"project:{s.Project}" : s.Cwd;
-
-    private static string Age(DateTime utc)
+    private static int Readout(Args args)
     {
-        var span = DateTime.UtcNow - utc;
-        if (span < TimeSpan.FromMinutes(1))
-        {
-            return $"{Math.Max(0, (int)span.TotalSeconds)}s";
-        }
-        if (span < TimeSpan.FromHours(1))
-        {
-            return $"{(int)span.TotalMinutes}m";
-        }
-        return span < TimeSpan.FromDays(1) ? $"{(int)span.TotalHours}h" : $"{(int)span.TotalDays}d";
-    }
-
-    private static int Readout(string[] rest)
-    {
-        string? id = null;
-        int? tail = null;
-        for (var i = 0; i < rest.Length; i++)
-        {
-            if (rest[i] == "--tail")
-            {
-                tail = RequireTail(rest, ref i);
-            }
-            else
-            {
-                id ??= rest[i];
-            }
-        }
-
-        var s = Find(RequireId(id));
+        var tail = args.Int("--tail", min: 1);
+        var s = RequireSession(args.One(UsageText));
         var (path, isLive) = ResolveTranscript(s);
         var turns = TranscriptRenderer.Turns(path);
         var selected = tail is int n2 ? turns.TakeLast(n2).ToList() : turns;
@@ -140,7 +120,7 @@ public static class SessionCommand
 
     private static int Show(string id)
     {
-        var s = Find(id);
+        var s = RequireSession(id);
         var tier = ResumeTier(s);
         Console.WriteLine($"session:    {s.Id} ({s.Kind}{(s.Parent is null ? "" : $", parent {s.Parent}")})");
         Console.WriteLine($"harness:    {s.Harness}{(s.Model is null ? "" : $":{s.Model}")}");
@@ -157,10 +137,18 @@ public static class SessionCommand
         return 0;
     }
 
-    private static int Resume(string[] rest)
+    /// <summary>
+    /// Continues a session, natively where that is possible and otherwise by
+    /// replaying its transcript into a fresh tracked session. Replay resolves the
+    /// transcript exactly as readout does, so a session that is still running can
+    /// be handed to another harness without quitting it first.
+    /// </summary>
+    private static int Resume(Args args)
     {
-        var (id, harnessOverride, tail, fresh) = ParseResumeArgs(rest);
-        var s = Find(id);
+        var s = RequireSession(args.One(UsageText));
+        var harnessOverride = args.Value("--harness");
+        var tail = args.Int("--tail", min: 1);
+        var fresh = args.Has("--fresh");
         var targetName = harnessOverride ?? s.Harness;
         var harness = Harness.Resolve(targetName);
 
@@ -175,8 +163,6 @@ public static class SessionCommand
             return ChildProcess.Run(argv, s.Cwd);
         }
 
-        // Same resolution as readout, so a session that is still running can be
-        // handed to another harness without quitting it first.
         var (path, isLive) = ResolveTranscript(s);
         var turns = TranscriptRenderer.Turns(path);
         var selected = tail is int n ? turns.TakeLast(n).ToList() : turns;
@@ -196,58 +182,27 @@ public static class SessionCommand
         var primer = $"Here is the prior conversation, continue from here:\n\n{rendered}";
         Console.WriteLine($"[sessions] replaying {s.Id}{live} into a fresh {targetName} session ({scope} as opening prompt — lossy)");
         return Program.LaunchHarness(harness, harness.ReplayArgs(primer), s.Cwd, s.Project,
-            parent: s.Id, kind: "continuation");
+            parent: s.Id, kind: SessionKind.Continuation);
     }
 
-    private static (string Id, string? Harness, int? Tail, bool Fresh) ParseResumeArgs(string[] rest)
+    private static string ProjectOrCwd(Session s) => s.Project is not null ? $"project:{s.Project}" : s.Cwd;
+
+    private static string Age(DateTime utc)
     {
-        string? id = null, harness = null;
-        int? tail = null;
-        var fresh = false;
-        for (var i = 0; i < rest.Length; i++)
+        var span = DateTime.UtcNow - utc;
+        if (span < TimeSpan.FromMinutes(1))
         {
-            if (rest[i] == "--harness" && i + 1 < rest.Length)
-            {
-                harness = rest[++i];
-            }
-            else if (rest[i] == "--fresh")
-            {
-                fresh = true;
-            }
-            else if (rest[i] == "--tail")
-            {
-                tail = RequireTail(rest, ref i);
-            }
-            else if (rest[i].StartsWith('-'))
-            {
-                throw new ContexterError($"unknown argument '{rest[i]}'\n{UsageText}");
-            }
-            else
-            {
-                if (id is not null)
-                {
-                    throw new ContexterError(UsageText);
-                }
-                id = rest[i];
-            }
+            return $"{Math.Max(0, (int)span.TotalSeconds)}s";
         }
-        return (RequireId(id), harness, tail, fresh);
+        if (span < TimeSpan.FromHours(1))
+        {
+            return $"{(int)span.TotalMinutes}m";
+        }
+        return span < TimeSpan.FromDays(1) ? $"{(int)span.TotalHours}h" : $"{(int)span.TotalDays}d";
     }
 
-    private static int RequireTail(string[] rest, ref int i)
-    {
-        if (i + 1 >= rest.Length || !int.TryParse(rest[++i], out var n) || n <= 0)
-        {
-            throw new ContexterError("--tail needs a positive number of turns");
-        }
-        return n;
-    }
-
-    private static string RequireId(string? id) =>
-        id ?? throw new ContexterError("expected a session id — see: llm-contexter sessions list");
-
-    private static Session Find(string id) =>
-        new SessionStore().Get(id)
+    private static Session RequireSession(string id) =>
+        SessionStore.Get(id)
             ?? throw new ContexterError($"no session '{id}' — see: llm-contexter sessions list");
 
     /// <summary>
@@ -255,7 +210,7 @@ public static class SessionCommand
     /// printable when a record names a harness that no longer exists, so this
     /// is used for display; <see cref="Resume"/> uses the throwing resolver.
     /// </summary>
-    private static Harness? Known(string name) =>
+    private static Harness? KnownHarness(string name) =>
         Harness.All.FirstOrDefault(h => h.Name == name);
 
     /// <summary>
@@ -270,12 +225,12 @@ public static class SessionCommand
         {
             return (s.TranscriptPath, false);
         }
-        if (s.Status != "running")
+        if (s.Status != SessionStatus.Running)
         {
             throw new ContexterError($"session {s.Id} has no captured transcript to read");
         }
 
-        var harness = Known(s.Harness)
+        var harness = KnownHarness(s.Harness)
             ?? throw new ContexterError($"session {s.Id} names unknown harness '{s.Harness}'");
         if (harness.FindLiveTranscript(s.Cwd, s.CreatedUtc) is { } live)
         {
@@ -294,14 +249,14 @@ public static class SessionCommand
     /// not count. Display-only: read commands never rewrite the store.
     /// </summary>
     private static bool IsLive(Session s) =>
-        s.Status == "running" && s.Pid is int pid && ChildProcess.IsAlive(pid, s.CreatedUtc);
+        s.Status == SessionStatus.Running && s.Pid is int pid && ChildProcess.IsAlive(pid, s.CreatedUtc);
 
     private static string EffectiveStatus(Session s) =>
-        s.Status == "running" && !IsLive(s) ? "stale" : s.Status;
+        s.Status == SessionStatus.Running && !IsLive(s) ? SessionStatus.Stale : s.Status;
 
     private static string ResumeTier(Session s)
     {
-        if (s.NativeSessionId is not null && Known(s.Harness)?.ResumeCommand(s.NativeSessionId) is not null)
+        if (s.NativeSessionId is not null && KnownHarness(s.Harness)?.ResumeCommand(s.NativeSessionId) is not null)
         {
             return "native";
         }

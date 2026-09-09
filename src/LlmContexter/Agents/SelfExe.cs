@@ -1,6 +1,6 @@
 namespace LlmContexter.Agents;
 
-public static class SelfExe
+internal static class SelfExe
 {
     /// <summary>
     /// The exact way to invoke this llm-contexter again. Models are given this

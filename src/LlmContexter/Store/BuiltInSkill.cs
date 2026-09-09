@@ -8,11 +8,11 @@ namespace LlmContexter.Store;
 /// already-seeded copy is NOT updated when the shipped text changes, so a
 /// reworded skill needs the store copy deleted.
 /// </summary>
-public static class BuiltInSkill
+internal static class BuiltInSkill
 {
     public static void EnsureSeeded(string name, string skillMd)
     {
-        var file = Path.Combine(Paths.SkillsDir, name, "SKILL.md");
+        var file = Path.Combine(Paths.SkillsDir, name, Skill.FileName);
         if (File.Exists(file))
         {
             return;

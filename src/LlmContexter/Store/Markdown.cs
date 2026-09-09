@@ -1,6 +1,6 @@
 namespace LlmContexter.Store;
 
-public static class Markdown
+internal static class Markdown
 {
     /// <summary>Returns the document body with a leading YAML frontmatter block removed.</summary>
     public static string StripFrontmatter(string text)

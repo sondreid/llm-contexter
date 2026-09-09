@@ -14,7 +14,7 @@ namespace LlmContexter.Harnesses;
 /// `codex resume &lt;thread_id&gt;`. Codex has no system-prompt flag in exec mode,
 /// so a system prompt is prepended to the task prompt.
 /// </summary>
-public sealed class CodexHarness : Harness
+internal sealed class CodexHarness : Harness
 {
     public override string Name => "codex";
     public override string RulesFile => Path.Combine(Paths.Home, ".codex", "AGENTS.md");
@@ -26,25 +26,25 @@ public sealed class CodexHarness : Harness
 
     public override List<string> SyncSkills(IReadOnlyList<Skill> skills)
     {
-        var written = new List<string>();
         foreach (var skill in skills)
         {
-            var legacyFile = Path.Combine(LegacySkillsRoot, skill.Name, "SKILL.md");
+            var legacyFile = Path.Combine(LegacySkillsRoot, skill.Name, Skill.FileName);
             if (File.Exists(legacyFile))
             {
-                Console.Error.WriteLine(
+                Report.Note(
                     $"[codex] warning: duplicate skill '{skill.Name}' at {legacyFile} — " +
                     $"left unchanged; Codex can discover it alongside {Path.Combine(SkillsRoot, skill.Name)}");
             }
-            written.AddRange(CopyTree(skill.Dir, Path.Combine(SkillsRoot, skill.Name)));
         }
-        return written;
+        return CopySkillsTo(SkillsRoot, skills);
     }
 
+    /// <summary>
+    /// Rollouts land under ~/.codex/sessions/yyyy/mm/dd/rollout-&lt;ts&gt;-&lt;uuid&gt;.jsonl
+    /// with no cwd in the path, so capture filters by mtime only.
+    /// </summary>
     public override IEnumerable<string> FindSessionTranscripts(string cwd, DateTime sinceUtc)
     {
-        // Rollout files land under date directories (~/.codex/sessions/yyyy/mm/dd/
-        // rollout-<ts>-<uuid>.jsonl) with no cwd in the path, so filter by mtime only.
         var root = Path.Combine(Paths.Home, ".codex", "sessions");
         if (!Directory.Exists(root))
         {
@@ -87,7 +87,7 @@ public sealed class CodexHarness : Harness
         }
     }
 
-    // Rollout filenames embed the thread id: rollout-<timestamp>-<uuid>.jsonl.
+    /// <summary>The thread id is the uuid embedded in the rollout filename.</summary>
     public override string? TryExtractSessionId(string transcriptPath)
     {
         var match = Regex.Match(Path.GetFileNameWithoutExtension(transcriptPath),
@@ -100,20 +100,16 @@ public sealed class CodexHarness : Harness
         var imported = new HashSet<string>(StringComparer.Ordinal);
         foreach (var root in new[] { SkillsRoot, LegacySkillsRoot })
         {
-            if (!Directory.Exists(root))
-            {
-                continue;
-            }
-            foreach (var dir in Directory.GetDirectories(root))
+            foreach (var dir in SkillDirs(root))
             {
                 var name = Path.GetFileName(dir);
-                if (name == ".system" || !File.Exists(Path.Combine(dir, "SKILL.md")))
+                if (name == ".system")
                 {
                     continue;
                 }
                 if (!imported.Add(name))
                 {
-                    Console.Error.WriteLine(
+                    Report.Note(
                         $"[codex] warning: skipped duplicate skill '{name}' at {dir} — " +
                         $"imported {Path.Combine(SkillsRoot, name)}");
                     continue;
@@ -127,11 +123,15 @@ public sealed class CodexHarness : Harness
     public override string[]? ResumeCommand(string sessionId) =>
         new[] { "codex", "resume", sessionId };
 
+    /// <summary>
+    /// codex exec has no per-command allow rule, so whether a spawned delegation
+    /// may run depends on the sandbox the user configures through args (e.g.
+    /// --full-auto). It has no system-prompt flag either, so the system prompt is
+    /// prepended to the task.
+    /// </summary>
     public override RunResult RunHeadless(RunKind kind, string model, string prompt, string? systemPrompt,
         string[]? extraArgs, IReadOnlyDictionary<string, string> env, Action<int> onStarted, bool quiet)
     {
-        // codex has no per-command allow rule; whether spawn can run depends on
-        // the sandbox the user configures via args (e.g. --full-auto)
         if (systemPrompt is not null)
         {
             prompt = $"{systemPrompt}\n\n---\n\n{prompt}";
@@ -149,30 +149,19 @@ public sealed class CodexHarness : Harness
             using var process = StartProcess("codex", args, env, onStarted, redirectStdout: true);
 
             string? threadId = null;
-            while (process.StandardOutput.ReadLine() is { } line)
+            foreach (var root in Jsonl.Read(process.StandardOutput))
             {
-                if (line.Length == 0 || line[0] != '{')
+                var type = root.TryGetProperty("type", out var t) ? t.GetString() : null;
+                if (type == "thread.started" && root.TryGetProperty("thread_id", out var tid))
                 {
-                    continue;
+                    threadId = tid.GetString();
                 }
-                JsonDocument doc;
-                try { doc = JsonDocument.Parse(line); }
-                catch (JsonException) { continue; }
-                using (doc)
+                else if (!quiet && type == "item.completed" &&
+                         root.TryGetProperty("item", out var item) &&
+                         ItemType(item) == "agent_message" &&
+                         item.TryGetProperty("text", out var text))
                 {
-                    var root = doc.RootElement;
-                    var type = root.TryGetProperty("type", out var t) ? t.GetString() : null;
-                    if (type == "thread.started" && root.TryGetProperty("thread_id", out var tid))
-                    {
-                        threadId = tid.GetString();
-                    }
-                    else if (!quiet && type == "item.completed" &&
-                             root.TryGetProperty("item", out var item) &&
-                             ItemType(item) == "agent_message" &&
-                             item.TryGetProperty("text", out var text))
-                    {
-                        Console.WriteLine(text.GetString());
-                    }
+                    Console.WriteLine(text.GetString());
                 }
             }
             process.WaitForExit();
@@ -186,7 +175,7 @@ public sealed class CodexHarness : Harness
         }
     }
 
-    // codex versions differ on the key name inside item events
+    /// <summary>codex versions differ on the key that names an item's type.</summary>
     private static string? ItemType(JsonElement item) =>
         item.TryGetProperty("item_type", out var a) ? a.GetString()
         : item.TryGetProperty("type", out var b) ? b.GetString()

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using LlmContexter.Store;
 
 namespace LlmContexter.Sync;
 
@@ -9,7 +10,7 @@ namespace LlmContexter.Sync;
 /// from the canonical store also get removed from the harness's directory
 /// without ever touching files the user created themselves.
 /// </summary>
-public sealed class SyncState
+internal sealed class SyncState
 {
     public List<string> Files { get; set; } = new();
 
@@ -20,6 +21,12 @@ public sealed class SyncState
     /// so the override safeguard only fires on the latter. Unused by skill sync.
     /// </summary>
     public Dictionary<string, string> Hashes { get; set; } = new();
+
+    /// <summary>
+    /// Manifest name for a project's repo sync — the doc files and entrypoint
+    /// hashes we wrote for one project, kept apart from the per-harness manifests.
+    /// </summary>
+    public static string ProjectManifest(string projectName) => $"project-{projectName}";
 
     private static string FileFor(string harness) =>
         Path.Combine(Paths.StateDir, $"{harness}.manifest.json");
@@ -45,7 +52,7 @@ public sealed class SyncState
     {
         Directory.CreateDirectory(Paths.StateDir);
         File.WriteAllText(FileFor(harness),
-            JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            JsonSerializer.Serialize(this, JsonOptions.Indented));
     }
 
     /// <summary>SHA-256 hex of a string, used to record what we last wrote to a path.</summary>

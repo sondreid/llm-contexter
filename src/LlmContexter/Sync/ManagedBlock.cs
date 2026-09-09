@@ -5,10 +5,9 @@ namespace LlmContexter.Sync;
 /// between marker comments, so anything the user wrote by hand in the same
 /// file is left untouched on every sync.
 /// </summary>
-public static class ManagedBlock
+internal static class ManagedBlock
 {
-    // Matching is tolerant: any begin marker line is recognized regardless of
-    // the trailing hint text, so the hint can evolve without orphaning blocks.
+    /// <summary>Any begin marker is recognized by this prefix alone, so the hint text after it can change without orphaning existing blocks.</summary>
     public const string BeginPrefix = "<!-- llm-contexter:begin";
     public const string Begin = "<!-- llm-contexter:begin (managed by llm-contexter — edit the canonical copy, not this block) -->";
     public const string End = "<!-- llm-contexter:end -->";

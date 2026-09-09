@@ -1,7 +1,5 @@
 using System.Diagnostics;
 using LlmContexter.Harnesses;
-
-
 using LlmContexter.Store;
 
 namespace LlmContexter.Agents;
@@ -11,22 +9,31 @@ namespace LlmContexter.Agents;
 /// A cheap starter model classifies the task (small/medium/large), the
 /// matching tier model runs it headless, and every session lands in SQLite.
 /// </summary>
-public static class AgentsCommand
+internal static class AgentsCommand
 {
+    /// <summary>The one place `agents` syntax is written: thrown on a usage error, and composed into the top-level help.</summary>
+    internal const string Syntax =
+        """
+          agents "<prompt>"                       route to a small/medium/large model and run it
+          agents list                             every agent session, as a tree
+          agents show <id>                        one session's detail, including denied tool calls
+          agents resume <id>                      reopen it interactively
+          agents kill <id>                        kill it and its descendants
+          agents spawn --tier small|medium|large "<task>"
+                                                  delegation entrypoint, called by models
+        """;
+
+    private const string UsageText = "usage:\n" + Syntax;
+
     private const string SessionEnv = "LLM_CONTEXTER_SESSION";
     private const string DepthEnv = "LLM_CONTEXTER_DEPTH";
-    private const string RegistryEnv = "LLM_CONTEXTER_REGISTRY_SESSION";
     private static readonly string[] ValidTiers = { "small", "medium", "large" };
 
     public static int Run(string[] rest)
     {
         if (rest.Length == 0)
         {
-            throw new ContexterError("""
-                usage: llm-contexter agents "<prompt>"   route and run a task
-                       llm-contexter agents list|show <id>|resume <id>|kill <id>
-                       llm-contexter agents spawn --tier small|medium|large "<task>"   (for models)
-                """);
+            throw new ContexterError(UsageText);
         }
 
         return rest[0] switch
@@ -40,8 +47,6 @@ public static class AgentsCommand
         };
     }
 
-    // ---- main flow: router -> base ----
-
     private static int RunTask(string prompt)
     {
         var config = AgentsConfig.LoadOrCreate();
@@ -51,8 +56,8 @@ public static class AgentsCommand
         var modelRef = config.Tier(tier);
         Console.WriteLine($"[agents] tier: {tier} -> {modelRef.Harness}:{modelRef.Model}");
 
-        var id = db.Insert(parentId: null, depth: 0, role: "base", tier, modelRef.Harness, modelRef.Model, prompt);
-        var registryId = MirrorStart("agent-base", parent: null, modelRef);
+        var id = db.Insert(parentId: null, depth: 0, AgentRole.Base, tier, modelRef.Harness, modelRef.Model, prompt);
+        var registryId = MirrorStart(SessionKind.AgentBase, parent: null, modelRef);
         var result = Execute(db, id, modelRef, WithDelegationNote(prompt, depth: 1, config), systemPrompt: null,
             childDepth: 1, quiet: false, registryId);
 
@@ -70,15 +75,18 @@ public static class AgentsCommand
         return result.ExitCode;
     }
 
+    /// <summary>
+    /// Classifies the task into a tier with the starter model, as its own tracked
+    /// session. The task travels wrapped in tags as data, so the router classifies
+    /// it instead of obeying instructions inside it (e.g. "say exactly ...").
+    /// </summary>
     private static string RouteTask(AgentsConfig config, AgentsDb db, string prompt)
     {
         var starter = config.Starter;
         var systemPrompt = AgentsConfig.LoadStarterPrompt();
-        var id = db.Insert(parentId: null, depth: 0, role: "router", tier: null, starter.Harness, starter.Model, prompt);
+        var id = db.Insert(parentId: null, depth: 0, AgentRole.Router, tier: null, starter.Harness, starter.Model, prompt);
         Console.WriteLine($"[agents] routing via {starter.Harness}:{starter.Model} ...");
 
-        // The task is wrapped as data so the router classifies it instead of
-        // obeying instructions inside it (e.g. "say exactly ...").
         var wrapped = $"Classify this task:\n<task>\n{prompt}\n</task>";
         try
         {
@@ -90,16 +98,16 @@ public static class AgentsCommand
             }
             if (answer is null)
             {
-                db.Complete(id, "failed", null, null);
+                db.Complete(id, SessionStatus.Failed, null, null);
                 throw new ContexterError("router did not answer small/medium/large — check the starter model "
                     + $"in {Paths.AgentsConfigFile} and the prompt in {Paths.StarterPromptFile}");
             }
-            db.Complete(id, "done", 0, answer);
+            db.Complete(id, SessionStatus.Done, 0, answer);
             return answer;
         }
         catch (ContexterError)
         {
-            db.Complete(id, "failed", null, null);
+            db.Complete(id, SessionStatus.Failed, null, null);
             throw;
         }
     }
@@ -112,27 +120,19 @@ public static class AgentsCommand
         return ValidTiers.Contains(answer) ? answer : null;
     }
 
-    // ---- spawn (called by models, not humans) ----
-
-    private static int Spawn(string[] args)
+    /// <summary>
+    /// Runs a subtask for a model that delegated to us. Only the final result goes
+    /// to stdout, because stdout is the calling model's command output; progress
+    /// and warnings go to stderr.
+    /// </summary>
+    private static int Spawn(string[] rest)
     {
-        string? tier = null;
-        var promptParts = new List<string>();
-        for (var i = 0; i < args.Length; i++)
-        {
-            if (args[i] == "--tier" && i + 1 < args.Length)
-            {
-                tier = args[++i];
-            }
-            else
-            {
-                promptParts.Add(args[i]);
-            }
-        }
-        var prompt = string.Join(' ', promptParts);
+        var args = Args.Parse(rest, UsageText, new[] { "--tier" }, Array.Empty<string>());
+        var tier = args.Value("--tier");
+        var prompt = string.Join(' ', args.Positionals);
         if (tier is null || !ValidTiers.Contains(tier) || prompt.Length == 0)
         {
-            throw new ContexterError("usage: llm-contexter agents spawn --tier small|medium|large \"<task>\"");
+            throw new ContexterError(UsageText);
         }
 
         var parentVar = Environment.GetEnvironmentVariable(SessionEnv)
@@ -156,14 +156,14 @@ public static class AgentsCommand
         }
 
         var modelRef = config.Tier(tier);
-        var id = db.Insert(parentId, depth, role: "sub", tier, modelRef.Harness, modelRef.Model, prompt);
-        var registryId = MirrorStart("agent-sub", Environment.GetEnvironmentVariable(RegistryEnv), modelRef);
+        var id = db.Insert(parentId, depth, AgentRole.Sub, tier, modelRef.Harness, modelRef.Model, prompt);
+        var registryId = MirrorStart(SessionKind.AgentSub,
+            Environment.GetEnvironmentVariable(SessionStore.RegistrySessionEnv), modelRef);
         Console.Error.WriteLine($"[agents] sub-session {id} ({tier} -> {modelRef.Harness}:{modelRef.Model})");
 
         var result = Execute(db, id, modelRef, WithDelegationNote(prompt, depth + 1, config), systemPrompt: null,
             childDepth: depth + 1, quiet: true, registryId);
 
-        // stdout is the calling model's command output: result only.
         if (result.Denials > 0)
         {
             Console.Error.WriteLine($"[agents] sub-session {id}: {result.Denials} tool call(s) denied");
@@ -175,8 +175,11 @@ public static class AgentsCommand
         return result.ExitCode;
     }
 
-    // ---- shared execution ----
-
+    /// <summary>
+    /// Runs one session's model to completion and records how it ended. A row
+    /// already marked killed is left alone: kill marks the row before killing the
+    /// process, so the dying wrapper must not overwrite that status.
+    /// </summary>
     private static RunResult Execute(AgentsDb db, long id, ModelRef modelRef, string prompt,
         string? systemPrompt, int childDepth, bool quiet, string? registryId)
     {
@@ -187,7 +190,7 @@ public static class AgentsCommand
         };
         if (registryId is not null)
         {
-            env[RegistryEnv] = registryId;
+            env[SessionStore.RegistrySessionEnv] = registryId;
         }
 
         try
@@ -198,21 +201,20 @@ public static class AgentsCommand
             {
                 db.SetHarnessSessionId(id, result.HarnessSessionId);
             }
-            // kill marks the row first, then kills the process; don't overwrite it.
-            if (db.Get(id)?.Status == "killed")
+            if (db.Get(id)?.Status == SessionStatus.Killed)
             {
-                MirrorComplete(registryId, "killed", result.HarnessSessionId);
+                MirrorComplete(registryId, SessionStatus.Killed, result.HarnessSessionId);
                 return result;
             }
-            var status = result.ExitCode == 0 ? "done" : "failed";
+            var status = result.ExitCode == 0 ? SessionStatus.Done : SessionStatus.Failed;
             db.Complete(id, status, result.ExitCode, result.FinalResult, result.DenialDetails);
             MirrorComplete(registryId, status, result.HarnessSessionId);
             return result;
         }
         catch (ContexterError)
         {
-            db.Complete(id, "failed", null, null);
-            MirrorComplete(registryId, "failed", null);
+            db.Complete(id, SessionStatus.Failed, null, null);
+            MirrorComplete(registryId, SessionStatus.Failed, null);
             throw;
         }
     }
@@ -235,12 +237,12 @@ public static class AgentsCommand
                 Model: modelRef.Model,
                 Cwd: Directory.GetCurrentDirectory(),
                 Project: null,
-                Status: "running",
+                Status: SessionStatus.Running,
                 Pid: Environment.ProcessId,
                 CreatedUtc: DateTime.UtcNow,
                 EndedUtc: null,
                 TranscriptPath: null);
-            new SessionStore().Save(session);
+            SessionStore.Save(session);
             return session.Id;
         }
         catch (Exception)
@@ -249,6 +251,10 @@ public static class AgentsCommand
         }
     }
 
+    /// <summary>
+    /// Closes the mirrored registry record. Also best-effort: a failed write costs
+    /// the mirror only, since the SQLite row already holds the outcome.
+    /// </summary>
     private static void MirrorComplete(string? registryId, string status, string? nativeSessionId)
     {
         if (registryId is null)
@@ -257,10 +263,9 @@ public static class AgentsCommand
         }
         try
         {
-            var store = new SessionStore();
-            if (store.Get(registryId) is { } session)
+            if (SessionStore.Get(registryId) is { } session)
             {
-                store.Save(session with
+                SessionStore.Save(session with
                 {
                     Status = status,
                     NativeSessionId = nativeSessionId ?? session.NativeSessionId,
@@ -271,7 +276,6 @@ public static class AgentsCommand
         }
         catch (Exception)
         {
-            // registry stays best-effort; the SQLite row already has the truth
         }
     }
 
@@ -290,12 +294,10 @@ public static class AgentsCommand
             "Use small for mechanical work, large only for genuinely hard subproblems.";
     }
 
-    // ---- management ----
-
     private static int List()
     {
         using var db = new AgentsDb();
-        db.MarkOrphans();
+        db.FailOrphans();
         var all = db.All();
         if (all.Count == 0)
         {
@@ -310,6 +312,7 @@ public static class AgentsCommand
         return 0;
     }
 
+    /// <summary>One row per session, children indented under their parent. A '!' after the status marks denied tool calls.</summary>
     private static void PrintTree(AgentSession s, List<AgentSession> all, int indent)
     {
         var role = s.Tier is null ? s.Role : $"{s.Role}/{s.Tier}";
@@ -318,7 +321,7 @@ public static class AgentsCommand
         {
             prompt = prompt[..57] + "...";
         }
-        var status = s.Denials > 0 ? s.Status + "!" : s.Status;   // ! = had denied tool calls
+        var status = s.Denials > 0 ? s.Status + "!" : s.Status;
         Console.WriteLine($"  {new string(' ', indent * 2)}{s.Id,-4} {status,-8} {role,-12} {s.Harness + ":" + s.Model,-32} {s.CreatedAt,-17} {prompt}");
         foreach (var child in all.Where(c => c.ParentId == s.Id))
         {
@@ -329,7 +332,7 @@ public static class AgentsCommand
     private static int Show(long id)
     {
         using var db = new AgentsDb();
-        db.MarkOrphans();
+        db.FailOrphans();
         var s = db.Get(id) ?? throw new ContexterError($"no session {id}");
         Console.WriteLine($"session:   {s.Id} ({s.Role}{(s.Tier is null ? "" : "/" + s.Tier)}, depth {s.Depth}{(s.ParentId is null ? "" : $", parent {s.ParentId}")})");
         Console.WriteLine($"status:    {s.Status}{(s.ExitCode is null ? "" : $" (exit {s.ExitCode})")}"
@@ -373,6 +376,11 @@ public static class AgentsCommand
         return ChildProcess.Run(argv, s.Cwd);
     }
 
+    /// <summary>
+    /// Marks the session and its descendants killed, then kills their processes.
+    /// A process that exits between the liveness check and the kill is not an
+    /// error — the row is already marked.
+    /// </summary>
     private static int Kill(long id)
     {
         using var db = new AgentsDb();
@@ -383,11 +391,11 @@ public static class AgentsCommand
         var killed = 0;
         foreach (var target in targets)
         {
-            if (target.Status != "running")
+            if (target.Status != SessionStatus.Running)
             {
                 continue;
             }
-            db.Complete(target.Id, "killed", null, target.Result);
+            db.Complete(target.Id, SessionStatus.Killed, null, target.Result);
             if (target.Pid is int pid && ChildProcess.IsAlive(pid))
             {
                 try
@@ -398,7 +406,6 @@ public static class AgentsCommand
                 }
                 catch (Exception e) when (e is ArgumentException or InvalidOperationException)
                 {
-                    // process exited between the check and the kill
                 }
             }
         }

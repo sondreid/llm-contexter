@@ -9,37 +9,47 @@ namespace LlmContexter.Memories;
 /// wrapped model to call. Mutating commands (save/rm) re-sync all harnesses so a
 /// memory created from one harness is immediately visible in the others.
 /// </summary>
-public static class MemoryCommand
+internal static class MemoryCommand
 {
-    private const string UsageText =
-        "usage: llm-contexter memory list [--all] | search <query> | show <name>\n" +
-        "       llm-contexter memory save <name> [--desc <text>] [--project <repo>] [--file <path>]  (body on stdin unless --file)\n" +
-        "       llm-contexter memory rm <name> | path\n" +
-        "       llm-contexter memory sessions list | sessions prune [--days <n>]";
+    /// <summary>The one place `memory` syntax is written: thrown on a usage error, and composed into the top-level help.</summary>
+    internal const string Syntax =
+        """
+          memory list [--all]                     recall memories in scope; --all: every scope
+          memory search <query>                   match name, description and body
+          memory show <name>                      print one memory's body
+          memory save <name> [--desc <text>] [--project <repo>] [--file <path>]
+                                                  body on stdin unless --file; syncs every harness
+          memory rm <name>                        delete one memory
+          memory path                             print the memories directory
+          memory sessions list                    captured transcripts
+          memory sessions prune [--days <n>]      delete captures older than n days (default 30)
+        """;
+
+    private const string UsageText = "usage:\n" + Syntax;
 
     public static int Run(string[] rest)
     {
-        var store = new MemoryStore();
         return rest.ElementAtOrDefault(0) switch
         {
-            "list" or null => CmdList(store, all: rest.Contains("--all")),
-            "search" => CmdSearch(store, rest.ElementAtOrDefault(1)
-                ?? throw new ContexterError("usage: llm-contexter memory search <query>")),
-            "show" => CmdShow(store, rest.ElementAtOrDefault(1)
-                ?? throw new ContexterError("usage: llm-contexter memory show <name>")),
-            "save" => CmdSave(store, rest[1..]),
-            "rm" => CmdRm(store, rest.ElementAtOrDefault(1)
-                ?? throw new ContexterError("usage: llm-contexter memory rm <name>")),
+            "list" or null => CmdList(all: rest.Contains("--all")),
+            "search" => CmdSearch(rest.ElementAtOrDefault(1)
+                ?? throw new ContexterError(UsageText)),
+            "show" => CmdShow(rest.ElementAtOrDefault(1)
+                ?? throw new ContexterError(UsageText)),
+            "save" => CmdSave(Args.Parse(rest[1..], UsageText,
+                new[] { "--desc", "--project", "--file" }, new[] { "--global" })),
+            "rm" => CmdRm(rest.ElementAtOrDefault(1)
+                ?? throw new ContexterError(UsageText)),
             "path" => CmdPath(),
             "sessions" => CmdSessions(rest[1..]),
             _ => throw new ContexterError(UsageText),
         };
     }
 
-    private static int CmdList(MemoryStore store, bool all)
+    private static int CmdList(bool all)
     {
         var repo = MemoryStore.CurrentRepoName();
-        var memories = store.List();
+        var memories = MemoryStore.List();
         var visible = all ? memories : memories.Where(m => MemoryStore.InScope(m, repo)).ToList();
         if (memories.Count == 0)
         {
@@ -58,9 +68,9 @@ public static class MemoryCommand
         return 0;
     }
 
-    private static int CmdSearch(MemoryStore store, string query)
+    private static int CmdSearch(string query)
     {
-        var matches = store.Search(query);
+        var matches = MemoryStore.Search(query);
         if (matches.Count == 0)
         {
             Console.WriteLine($"no memories matching '{query}'");
@@ -73,40 +83,20 @@ public static class MemoryCommand
         return 0;
     }
 
-    private static int CmdShow(MemoryStore store, string name)
+    private static int CmdShow(string name)
     {
-        var memory = store.Get(name)
+        var memory = MemoryStore.Get(name)
             ?? throw new ContexterError($"no memory named '{name}' — see 'llm-contexter memory list'");
-        Console.WriteLine(store.LoadBody(memory));
+        Console.WriteLine(MemoryStore.LoadBody(memory));
         return 0;
     }
 
-    private static int CmdSave(MemoryStore store, string[] rest)
+    private static int CmdSave(Args args)
     {
-        string? name = null, desc = null, project = null, file = null;
-        for (var i = 0; i < rest.Length; i++)
-        {
-            switch (rest[i])
-            {
-                case "--desc": desc = ArgValue(rest, ref i); break;
-                case "--project": project = ArgValue(rest, ref i); break;
-                case "--file": file = ArgValue(rest, ref i); break;
-                case "--global": break; // the default; accepted for symmetry
-                case var flag when flag.StartsWith('-'):
-                    throw new ContexterError($"unknown flag '{flag}'\n{UsageText}");
-                default:
-                    if (name is not null)
-                    {
-                        throw new ContexterError(UsageText);
-                    }
-                    name = rest[i];
-                    break;
-            }
-        }
-        if (name is null)
-        {
-            throw new ContexterError(UsageText);
-        }
+        var name = args.One(UsageText);
+        var desc = args.Value("--desc");
+        var project = args.Value("--project");
+        var file = args.Value("--file");
 
         string body;
         if (file is not null)
@@ -126,17 +116,17 @@ public static class MemoryCommand
             body = Console.In.ReadToEnd();
         }
 
-        var scope = project is null ? null : $"project:{project}";
-        var saved = store.Save(name, body, desc, scope);
+        var scope = project is null ? null : MemoryStore.ProjectScope(project);
+        var saved = MemoryStore.Save(name, body, desc, scope);
         Console.Error.WriteLine($"saved memory '{saved.Name}' ({saved.Scope}) — syncing every harness");
         SyncAll();
         Console.WriteLine(saved.File);
         return 0;
     }
 
-    private static int CmdRm(MemoryStore store, string name)
+    private static int CmdRm(string name)
     {
-        store.Delete(name);
+        MemoryStore.Delete(name);
         Console.Error.WriteLine($"removed memory '{name}' — syncing every harness");
         SyncAll();
         return 0;
@@ -167,34 +157,18 @@ public static class MemoryCommand
                 return 0;
 
             case "prune":
-                var days = 30;
-                var idx = Array.IndexOf(rest, "--days");
-                if (idx >= 0)
-                {
-                    if (idx + 1 >= rest.Length || !int.TryParse(rest[idx + 1], out days) || days < 0)
-                    {
-                        throw new ContexterError("usage: llm-contexter memory sessions prune [--days <n>]");
-                    }
-                }
+                var days = Args.Parse(rest[1..], UsageText, new[] { "--days" }, Array.Empty<string>())
+                    .Int("--days", min: 0) ?? 30;
                 var pruned = SessionCapture.Prune(DateTime.UtcNow.AddDays(-days));
                 Console.WriteLine($"pruned {pruned} captured session(s) older than {days} day(s)");
                 return 0;
 
             default:
-                throw new ContexterError("usage: llm-contexter memory sessions list | sessions prune [--days <n>]");
+                throw new ContexterError(UsageText);
         }
     }
 
     private static string Shorten(string id) => id.Length <= 44 ? id : id[..20] + "…" + id[^20..];
-
-    private static string ArgValue(string[] rest, ref int i)
-    {
-        if (i + 1 >= rest.Length)
-        {
-            throw new ContexterError($"flag '{rest[i]}' needs a value\n{UsageText}");
-        }
-        return rest[++i];
-    }
 
     /// <summary>
     /// A memory changed — ensure the built-in skills are available to every
@@ -204,7 +178,7 @@ public static class MemoryCommand
     /// </summary>
     private static void SyncAll()
     {
-        var plan = SyncPlan.Build(new CanonicalStore());
+        var plan = SyncPlan.BuildAndSeedBuiltInSkills();
         foreach (var harness in Harness.All)
         {
             try

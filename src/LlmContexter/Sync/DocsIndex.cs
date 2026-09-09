@@ -12,13 +12,13 @@ namespace LlmContexter.Sync;
 /// generate a listing from, so a hand-written section with the same heading
 /// survives an import.
 /// </summary>
-public static class DocsIndex
+internal static class DocsIndex
 {
     public const string Begin = "<!-- llm-contexter:docs-index -->";
     public const string End = "<!-- llm-contexter:docs-index:end -->";
 
     private const string Heading = "## Project docs";
-    private const string LegacyBulletPrefix = "- .claude/docs/";
+    private const string LegacyBulletPrefix = "- " + RepoDocs.IndexPrefix;
 
     public static string Build(IEnumerable<string> entries) =>
         $"{Begin}\n{Heading}\n" + string.Join('\n', entries.Select(e => $"- {e}")) + $"\n{End}";

@@ -4,11 +4,47 @@ using LlmContexter.Sync;
 
 namespace LlmContexter;
 
-public sealed class ContexterError(string message) : Exception(message);
+internal sealed class ContexterError(string message) : Exception(message);
 
-public static class Program
+internal static class Program
 {
-    private static readonly CanonicalStore Store = new();
+    /// <summary>The wrapper-only launch token, consumed before exec and never forwarded (Invariant #3).</summary>
+    private const string ProjectArgPrefix = "project=";
+
+    private const string LaunchSyntax =
+        """
+          <harness> [args...]                     sync, then launch it
+          <harness> project=<name> [args...]      load <name>'s docs into this repo first
+        """;
+
+    private const string StoreSyntax =
+        """
+          sync [harness]                          sync one harness, or all of them
+          import <harness>                        adopt its rules/skills into the store
+          status                                  store + per-harness overview
+        """;
+
+    private const string RulesSyntax =
+        """
+          rules show|edit|path                    the canonical userrules
+        """;
+
+    private const string SkillsSyntax =
+        """
+          skills list|new <name>                  the canonical skills
+        """;
+
+    private const string ProjectSyntax =
+        """
+          project list                            every project doc set in the store
+          project <name>                          create if new; print its store path
+          project <name> sync [--force|--yes]     store -> the repo you are in
+          project <name> import [--force|--yes]   the repo you are in -> store
+        """;
+
+    private const string RulesUsage = "usage:\n" + RulesSyntax;
+    private const string SkillsUsage = "usage:\n" + SkillsSyntax;
+    private const string ProjectUsage = "usage:\n" + ProjectSyntax;
 
     public static int Main(string[] args)
     {
@@ -41,6 +77,7 @@ public static class Program
         }
     }
 
+    /// <summary>Composed from the per-command syntax constants, so no command's syntax is spelled out twice.</summary>
     private static int Usage()
     {
         Console.WriteLine($"""
@@ -50,39 +87,24 @@ public static class Program
             usage: llm-contexter <command> [args...]
 
             launch
-              <harness> [args...]                     sync, then launch it
-              <harness> project=<name> [args...]      load <name>'s docs into this repo first
+            {LaunchSyntax}
 
             store
-              sync [harness]                          sync one harness, or all of them
-              import <harness>                        adopt its rules/skills into the store
-              status                                  store + per-harness overview
-              rules show|edit|path                    the canonical userrules
-              skills list|new <name>                  the canonical skills
+            {StoreSyntax}
+            {RulesSyntax}
+            {SkillsSyntax}
 
             projects
-              project <name>                          create if new; print its store path
-              project <name> sync [--force]           store -> the repo you're in
-              project <name> import [--force]         the repo you're in -> store
-              project list
+            {ProjectSyntax}
 
             memories
-              memory list|search <q>|show <name>      recall cross-harness memories
-              memory save <name> [--desc <d>]         body on stdin; syncs every harness
-              memory rm <name>|path
-              memory sessions list|prune [--days <n>] captured transcripts
+            {Memories.MemoryCommand.Syntax}
 
             sessions
-              sessions list [--all]                   tracked sessions, newest first
-              sessions active                         sessions whose wrapper is alive: where, activity, native id
-              sessions show <id>                      one session's metadata
-              sessions readout <id> [--tail <n>]      print its conversation, running or finished
-              sessions resume <id> [--harness <name>] native resume, else transcript replay
-                                     [--fresh] [--tail <n>]
+            {Sessions.SessionCommand.Syntax}
 
             agents
-              agents "<prompt>"                       route to a small/medium/large model
-              agents list|show <id>|resume <id>|kill <id>
+            {Agents.AgentsCommand.Syntax}
 
             harnesses: {Harness.Names}
             store: {Paths.CanonicalRoot}
@@ -98,44 +120,64 @@ public static class Program
     }
 
     /// <summary>
+    /// Pulls the wrapper-only `project=&lt;name&gt;` token out of the launch args,
+    /// leaving the rest to forward. Consumed here, never passed to the harness
+    /// (Invariant #3).
+    /// </summary>
+    private static (string? Project, string[] Args) ExtractProjectArg(string[] args)
+    {
+        string? project = null;
+        var rest = new List<string>();
+        foreach (var a in args)
+        {
+            if (a.StartsWith(ProjectArgPrefix, StringComparison.Ordinal))
+            {
+                project = a[ProjectArgPrefix.Length..];
+            }
+            else
+            {
+                rest.Add(a);
+            }
+        }
+        return (project, rest.ToArray());
+    }
+
+    /// <summary>
     /// The tracked interactive launch lifecycle shared by direct launches and
-    /// fresh session continuations.
+    /// fresh session continuations. The recorded start time is skewed a little
+    /// into the past so filesystem timestamp granularity cannot make capture miss
+    /// the transcript.
     /// </summary>
     internal static int LaunchHarness(Harness harness, string[] harnessArgs, string cwd,
-        string? projectName, string? parent = null, string kind = "launch")
+        string? projectName, string? parent = null, string kind = SessionKind.Launch)
     {
         if (!Directory.Exists(cwd))
         {
             throw new ContexterError($"session working directory no longer exists: {cwd}");
         }
 
-        SyncEngine.Sync(harness, SyncPlan.Build(Store));
+        SyncEngine.Sync(harness, SyncPlan.BuildAndSeedBuiltInSkills());
 
         if (projectName is not null)
         {
-            var project = new ProjectStore().Get(projectName)
+            var project = ProjectStore.Get(projectName)
                 ?? throw new ContexterError($"unknown project '{projectName}' — create it first with 'llm-contexter project {projectName}'");
-            ProjectSync.Sync(project, FindRepoRoot(cwd), new[] { harness }, force: false);
+            ProjectSync.Sync(project, FindRepoRootOrCwd(cwd), new[] { harness }, force: false);
         }
 
-        // Small skew so filesystem timestamp granularity can't miss a transcript.
         var startUtc = DateTime.UtcNow.AddSeconds(-2);
         var sessionId = BeginLaunchSession(harness, cwd, projectName, parent, kind, startUtc);
 
         var argv = new[] { harness.Executable }.Concat(harnessArgs).ToArray();
         var env = sessionId is null
             ? null
-            : new Dictionary<string, string> { [RegistrySessionEnv] = sessionId };
+            : new Dictionary<string, string> { [SessionStore.RegistrySessionEnv] = sessionId };
         var exitCode = ChildProcess.Run(argv, cwd, $" — is {harness.Name} installed?", env);
 
         var captured = Memories.SessionCapture.Capture(harness, cwd, startUtc, exitCode);
         CompleteLaunchSession(sessionId, harness, cwd, projectName, parent, kind, startUtc, exitCode, captured);
         return exitCode;
     }
-
-    /// <summary>Env var carrying our own session id into the child, so a model can identify its session.</summary>
-    private const string RegistrySessionEnv = "LLM_CONTEXTER_REGISTRY_SESSION";
-
 
     /// <summary>
     /// Registers the launch as `running` before exec so a live session has an id
@@ -149,7 +191,7 @@ public static class Program
         try
         {
             var id = SessionStore.NewId();
-            new SessionStore().Save(new Session(
+            SessionStore.Save(new Session(
                 Id: id,
                 Harness: harness.Name,
                 NativeSessionId: null,
@@ -158,7 +200,7 @@ public static class Program
                 Model: null,
                 Cwd: cwd,
                 Project: project,
-                Status: "running",
+                Status: SessionStatus.Running,
                 Pid: Environment.ProcessId,
                 CreatedUtc: startUtc,
                 EndedUtc: null,
@@ -186,7 +228,7 @@ public static class Program
             var primary = captured
                 .OrderByDescending(c => File.GetLastWriteTimeUtc(c.StoredPath))
                 .FirstOrDefault();
-            new SessionStore().Save(new Session(
+            SessionStore.Save(new Session(
                 Id: sessionId ?? SessionStore.NewId(),
                 Harness: harness.Name,
                 NativeSessionId: primary is null ? null : harness.TryExtractSessionId(primary.NativePath),
@@ -195,7 +237,7 @@ public static class Program
                 Model: null,
                 Cwd: cwd,
                 Project: project,
-                Status: exitCode == 0 ? "done" : "failed",
+                Status: exitCode == 0 ? SessionStatus.Done : SessionStatus.Failed,
                 Pid: null,
                 CreatedUtc: startUtc,
                 EndedUtc: DateTime.UtcNow,
@@ -210,7 +252,7 @@ public static class Program
     private static int CmdSync(string[] rest)
     {
         var targets = rest.Length > 0 ? new[] { Harness.Resolve(rest[0]) } : Harness.All;
-        var plan = SyncPlan.Build(Store);
+        var plan = SyncPlan.BuildAndSeedBuiltInSkills();
         foreach (var harness in targets)
         {
             SyncEngine.Sync(harness, plan);
@@ -218,6 +260,12 @@ public static class Program
         return 0;
     }
 
+    /// <summary>
+    /// Adopts a harness's own rules and skills into the store: its unmanaged
+    /// rules become the canonical userrules, and its rules file is rewritten as a
+    /// pure managed block so the next sync edits that block instead of leaving
+    /// the imported content duplicated outside the markers.
+    /// </summary>
     private static int CmdImport(string[] rest)
     {
         var harness = Harness.Resolve(rest.ElementAtOrDefault(0));
@@ -231,9 +279,7 @@ public static class Program
             var content = ManagedBlock.Strip(File.ReadAllText(harness.RulesFile)).Trim();
             if (content.Length > 0)
             {
-                Store.SaveUserRules(content);
-                // Adopt the file: move the imported content into the managed block so
-                // the next sync doesn't leave it duplicated outside the markers.
+                CanonicalStore.SaveUserRules(content);
                 File.WriteAllText(harness.RulesFile, ManagedBlock.Upsert(null, content));
                 Console.WriteLine($"userrules <- {harness.RulesFile} (previous saved as userrules.md.bak)");
             }
@@ -258,7 +304,7 @@ public static class Program
         switch (rest.ElementAtOrDefault(0))
         {
             case "show":
-                Console.WriteLine(Store.LoadUserRules() ?? $"(no userrules yet — {Paths.UserRules})");
+                Console.WriteLine(CanonicalStore.LoadUserRules() ?? $"(no userrules yet — {Paths.UserRules})");
                 return 0;
 
             case "path":
@@ -278,7 +324,7 @@ public static class Program
                 return 0;
 
             default:
-                throw new ContexterError("usage: llm-contexter rules show|edit|path");
+                throw new ContexterError(RulesUsage);
         }
     }
 
@@ -287,7 +333,7 @@ public static class Program
         switch (rest.ElementAtOrDefault(0))
         {
             case "list" or null:
-                var skills = Store.ListSkills();
+                var skills = CanonicalStore.ListSkills();
                 if (skills.Count == 0)
                 {
                     Console.WriteLine($"no skills yet — create one with 'llm-contexter skills new <name>' ({Paths.SkillsDir})");
@@ -300,50 +346,30 @@ public static class Program
                 return 0;
 
             case "new":
-                var name = rest.ElementAtOrDefault(1)
-                    ?? throw new ContexterError("usage: llm-contexter skills new <name>");
-                var created = Store.CreateSkill(name);
+                var name = rest.ElementAtOrDefault(1) ?? throw new ContexterError(SkillsUsage);
+                var created = CanonicalStore.CreateSkill(name);
                 Console.WriteLine($"created {created.SkillFile} — edit it, then run 'llm-contexter sync'");
                 return 0;
 
             default:
-                throw new ContexterError("usage: llm-contexter skills list|new <name>");
+                throw new ContexterError(SkillsUsage);
         }
     }
 
     /// <summary>
-    /// Pulls the wrapper-only `project=<name>` token out of the launch args,
-    /// leaving the rest to forward. Consumed here, never passed to the harness
-    /// (Invariant #3).
+    /// Creates a project doc set, lists them, or moves one between the store and
+    /// the repo. A store path goes to stdout and creation chatter to stderr, so
+    /// `$EDITOR (llm-contexter project x)` composes.
     /// </summary>
-    private static (string? Project, string[] Args) ExtractProjectArg(string[] args)
-    {
-        string? project = null;
-        var rest = new List<string>();
-        foreach (var a in args)
-        {
-            if (a.StartsWith("project=", StringComparison.Ordinal))
-            {
-                project = a["project=".Length..];
-            }
-            else
-            {
-                rest.Add(a);
-            }
-        }
-        return (project, rest.ToArray());
-    }
-
     private static int CmdProject(string[] rest)
     {
-        var store = new ProjectStore();
         switch (rest.ElementAtOrDefault(0))
         {
             case null:
-                throw new ContexterError("usage: llm-contexter project <name> [sync [--force]] | project list");
+                throw new ContexterError(ProjectUsage);
 
             case "list":
-                var projects = store.List();
+                var projects = ProjectStore.List();
                 if (projects.Count == 0)
                 {
                     Console.WriteLine($"no projects yet — create one with 'llm-contexter project <name>' ({Paths.ProjectsDir})");
@@ -355,30 +381,30 @@ public static class Program
                 return 0;
 
             case var name when rest.ElementAtOrDefault(1) == "sync":
-                var project = store.Get(name)
+                var project = ProjectStore.Get(name)
                     ?? throw new ContexterError($"unknown project '{name}' — create it first with 'llm-contexter project {name}'");
                 var force = ParseForce(rest.Skip(2), $"project {name} sync");
-                ProjectSync.Sync(project, FindRepoRoot(Directory.GetCurrentDirectory()), Harness.All, force);
+                ProjectSync.Sync(project, FindRepoRootOrCwd(Directory.GetCurrentDirectory()), Harness.All, force);
                 return 0;
 
             case var name when rest.ElementAtOrDefault(1) == "import":
                 var importForce = ParseForce(rest.Skip(2), $"project {name} import");
-                ProjectImport.Import(name, FindRepoRoot(Directory.GetCurrentDirectory(), requireGit: true), Harness.All, importForce);
+                ProjectImport.ImportAndAdopt(name,
+                    FindRepoRootOrCwd(Directory.GetCurrentDirectory(), requireGit: true), Harness.All, importForce);
                 return 0;
 
             case var name when rest.Length == 1:
-                var existing = store.Get(name);
+                var existing = ProjectStore.Get(name);
                 if (existing is null)
                 {
-                    existing = store.Create(name);
-                    // Path on stdout so `$EDITOR (llm-contexter project x)` works; chatter on stderr.
+                    existing = ProjectStore.Create(name);
                     Console.Error.WriteLine($"created project '{name}' — edit PROJECT.md and docs/, then run 'llm-contexter project {name} sync' inside the repo");
                 }
                 Console.WriteLine(existing.Dir);
                 return 0;
 
             default:
-                throw new ContexterError("usage: llm-contexter project <name> [sync] | project list");
+                throw new ContexterError(ProjectUsage);
         }
     }
 
@@ -387,31 +413,27 @@ public static class Program
     /// harness or scope the command silently ignored, so it is an error rather than
     /// a no-op.
     /// </summary>
-    private static bool ParseForce(IEnumerable<string> args, string command)
+    private static bool ParseForce(IEnumerable<string> rest, string command)
     {
-        var force = false;
-        foreach (var arg in args)
+        var args = Args.Parse(rest.ToArray(), ProjectUsage, Array.Empty<string>(), new[] { "--force", "--yes" });
+        if (args.Positionals.Count > 0)
         {
-            if (arg is "--force" or "--yes")
-            {
-                force = true;
-                continue;
-            }
             throw new ContexterError(
-                $"unknown argument '{arg}' for '{command}' — only --force/--yes are accepted");
+                $"unknown argument '{args.Positionals[0]}' for '{command}' — only --force/--yes are accepted");
         }
-        return force;
+        return args.Has("--force") || args.Has("--yes");
     }
 
-    /// <summary>Walk up from cwd to the enclosing git root, matching how the harnesses discover project docs.</summary>
-    private static string FindRepoRoot(string cwd, bool requireGit = false)
+    /// <summary>
+    /// Walk up from cwd to the enclosing git root, matching how the harnesses
+    /// discover project docs. Outside a repository this warns and falls back to
+    /// cwd, unless <paramref name="requireGit"/> makes it an error.
+    /// </summary>
+    private static string FindRepoRootOrCwd(string cwd, bool requireGit = false)
     {
-        for (var dir = new DirectoryInfo(cwd); dir is not null; dir = dir.Parent)
+        if (Paths.GitRoot(cwd) is { } root)
         {
-            if (Directory.Exists(Path.Combine(dir.FullName, ".git")) || File.Exists(Path.Combine(dir.FullName, ".git")))
-            {
-                return dir.FullName;
-            }
+            return root;
         }
         if (requireGit)
         {
@@ -423,19 +445,19 @@ public static class Program
 
     private static int CmdStatus()
     {
-        var rules = Store.LoadUserRules();
-        var skills = Store.ListSkills();
+        var rules = CanonicalStore.LoadUserRules();
+        var skills = CanonicalStore.ListSkills();
         Console.WriteLine($"store:     {Paths.CanonicalRoot}");
         Console.WriteLine($"userrules: {(rules is null ? "missing" : $"{rules.Length} chars")}");
         Console.WriteLine($"skills:    {skills.Count} ({string.Join(", ", skills.Select(s => s.Name))})");
-        var projects = new ProjectStore().List();
+        var projects = ProjectStore.List();
         Console.WriteLine($"projects:  {projects.Count} ({string.Join(", ", projects.Select(p => p.Name))})");
-        var memories = new MemoryStore().List();
+        var memories = MemoryStore.List();
         var captured = Memories.SessionCapture.ListCaptured();
         Console.WriteLine($"memories:  {memories.Count} ({string.Join(", ", memories.Select(m => m.Name))}), {captured.Count} captured session(s)");
         Console.WriteLine();
 
-        var expectedBlock = SyncEngine.ComposeRulesBlock(Store);
+        var expectedBlock = SyncEngine.ComposeRulesBlock();
         foreach (var harness in Harness.All)
         {
             var installed = FindOnPath(harness.Executable) ? "installed" : "not on PATH";

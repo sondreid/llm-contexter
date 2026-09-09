@@ -1,17 +1,20 @@
 namespace LlmContexter.Store;
 
-public sealed record Skill(string Name, string Dir, string? Description)
+internal sealed record Skill(string Name, string Dir, string? Description)
 {
-    public string SkillFile => Path.Combine(Dir, "SKILL.md");
+    /// <summary>The skill's entrypoint file name, in every layout we read or write.</summary>
+    public const string FileName = "SKILL.md";
+
+    public string SkillFile => Path.Combine(Dir, FileName);
 }
 
 /// <summary>
 /// Reads and writes the canonical store under ~/.llm-contexter:
 /// userrules.md plus one directory per skill (skills/&lt;name&gt;/SKILL.md).
 /// </summary>
-public sealed class CanonicalStore
+internal static class CanonicalStore
 {
-    public string? LoadUserRules()
+    public static string? LoadUserRules()
     {
         if (!File.Exists(Paths.UserRules))
         {
@@ -21,7 +24,7 @@ public sealed class CanonicalStore
         return text.Length == 0 ? null : text;
     }
 
-    public void SaveUserRules(string content)
+    public static void SaveUserRules(string content)
     {
         Directory.CreateDirectory(Paths.CanonicalRoot);
         if (File.Exists(Paths.UserRules))
@@ -31,26 +34,27 @@ public sealed class CanonicalStore
         File.WriteAllText(Paths.UserRules, content.TrimEnd() + "\n");
     }
 
-    public IReadOnlyList<Skill> ListSkills()
+    public static IReadOnlyList<Skill> ListSkills()
     {
         if (!Directory.Exists(Paths.SkillsDir))
         {
             return Array.Empty<Skill>();
         }
         return Directory.GetDirectories(Paths.SkillsDir)
-            .Where(d => File.Exists(Path.Combine(d, "SKILL.md")))
+            .Where(d => File.Exists(Path.Combine(d, Skill.FileName)))
             .OrderBy(d => d)
             .Select(d => new Skill(
                 Path.GetFileName(d),
                 d,
-                Markdown.ReadFrontmatter(Path.Combine(d, "SKILL.md")).GetValueOrDefault("description")))
+                Markdown.ReadFrontmatter(Path.Combine(d, Skill.FileName)).GetValueOrDefault("description")))
             .ToList();
     }
 
-    public Skill CreateSkill(string name)
+    public static Skill CreateSkill(string name)
     {
+        Names.RequireKebab(name, "skill");
         var dir = Path.Combine(Paths.SkillsDir, name);
-        var file = Path.Combine(dir, "SKILL.md");
+        var file = Path.Combine(dir, Skill.FileName);
         if (File.Exists(file))
         {
             throw new ContexterError($"skill '{name}' already exists at {file}");

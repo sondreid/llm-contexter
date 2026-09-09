@@ -1,13 +1,19 @@
 using System.Text.Json;
+using LlmContexter.Store;
 using Microsoft.Data.Sqlite;
 
 namespace LlmContexter.Agents;
 
-public sealed record AgentSession(
+/// <summary>
+/// One agent session row. <c>Role</c> is an <see cref="AgentRole"/> value,
+/// <c>Status</c> a <see cref="SessionStatus"/> value, and <c>Denials</c> counts
+/// the tool calls the wrapped CLI refused during the run.
+/// </summary>
+internal sealed record AgentSession(
     long Id,
     long? ParentId,
     int Depth,
-    string Role,            // router | base | sub
+    string Role,
     string? Tier,
     string Harness,
     string Model,
@@ -15,21 +21,33 @@ public sealed record AgentSession(
     string Cwd,
     int? Pid,
     string? HarnessSessionId,
-    string Status,          // running | done | failed | killed
+    string Status,
     int? ExitCode,
     string? Result,
     string CreatedAt,
     string? EndedAt,
-    int Denials,            // tool calls the CLI denied during the run
+    int Denials,
     string[] DenialDetails);
+
+/// <summary>What an agent session is, as persisted in the row's role column.</summary>
+internal static class AgentRole
+{
+    public const string Router = "router";
+    public const string Base = "base";
+    public const string Sub = "sub";
+}
 
 /// <summary>
 /// Session tracking in ~/.llm-contexter/agents/agents.db. Every llm-contexter
 /// process updates its own session row; there is no daemon. SQLite (WAL) gives
 /// safe concurrent access from base and sub processes.
 /// </summary>
-public sealed class AgentsDb : IDisposable
+internal sealed class AgentsDb : IDisposable
 {
+    private const string Columns =
+        "id, parent_id, depth, role, tier, harness, model, prompt, cwd, pid, " +
+        "harness_session_id, status, exit_code, result, created_at, ended_at, denials, denial_details";
+
     private readonly SqliteConnection _conn;
 
     public AgentsDb()
@@ -62,17 +80,13 @@ public sealed class AgentsDb : IDisposable
             """);
     }
 
-    private const string Columns =
-        "id, parent_id, depth, role, tier, harness, model, prompt, cwd, pid, " +
-        "harness_session_id, status, exit_code, result, created_at, ended_at, denials, denial_details";
-
     public long Insert(long? parentId, int depth, string role, string? tier,
         string harness, string model, string prompt)
     {
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = """
             INSERT INTO sessions (parent_id, depth, role, tier, harness, model, prompt, cwd, status, created_at)
-            VALUES ($parent, $depth, $role, $tier, $harness, $model, $prompt, $cwd, 'running', $now);
+            VALUES ($parent, $depth, $role, $tier, $harness, $model, $prompt, $cwd, $status, $now);
             SELECT last_insert_rowid();
             """;
         cmd.Parameters.AddWithValue("$parent", (object?)parentId ?? DBNull.Value);
@@ -83,6 +97,7 @@ public sealed class AgentsDb : IDisposable
         cmd.Parameters.AddWithValue("$model", model);
         cmd.Parameters.AddWithValue("$prompt", prompt);
         cmd.Parameters.AddWithValue("$cwd", Directory.GetCurrentDirectory());
+        cmd.Parameters.AddWithValue("$status", SessionStatus.Running);
         cmd.Parameters.AddWithValue("$now", Now());
         return (long)cmd.ExecuteScalar()!;
     }
@@ -129,15 +144,15 @@ public sealed class AgentsDb : IDisposable
     }
 
     /// <summary>Sessions marked running whose process is gone (crash, reboot) become failed.</summary>
-    public void MarkOrphans()
+    public void FailOrphans()
     {
-        foreach (var s in All().Where(s => s.Status == "running"))
+        foreach (var s in All().Where(s => s.Status == SessionStatus.Running))
         {
             if (s.Pid is int pid && ChildProcess.IsAlive(pid))
             {
                 continue;
             }
-            Complete(s.Id, "failed", null, s.Result);
+            Complete(s.Id, SessionStatus.Failed, null, s.Result);
         }
     }
 

@@ -1,4 +1,5 @@
 using LlmContexter.Harnesses;
+using LlmContexter.Store;
 
 namespace LlmContexter.Sync;
 
@@ -19,80 +20,78 @@ namespace LlmContexter.Sync;
 /// truth and a later sync edits it in place instead of duplicating it. A repo
 /// that already matches the store is reported as up to date and left alone.
 /// </summary>
-public static class ProjectImport
+internal static class ProjectImport
 {
-    public static void Import(string name, string repoRoot, IReadOnlyList<Harness> harnesses, bool force)
+    /// <summary>
+    /// Copies the repo's project docs into the store and then adopts the repo
+    /// entrypoint — rewrites it so its content sits inside a managed block. The
+    /// sync manifest is seeded with what the repo now holds, so the first sync
+    /// back into this repo sees the adopted block and the imported docs as ours
+    /// rather than as an edit behind our back, and applies without prompting.
+    /// </summary>
+    public static void ImportAndAdopt(string name, string repoRoot, IReadOnlyList<Harness> harnesses, bool force)
     {
-        var projectDir = Path.Combine(Paths.ProjectsDir, name);
-        var projectFile = Path.Combine(projectDir, "PROJECT.md");
-        var storeDocsDir = Path.Combine(projectDir, "docs");
+        var project = new Project(name, Path.Combine(Paths.ProjectsDir, name));
 
-        var entrypoints = ReadEntrypoints(repoRoot, harnesses, StoreHasDocs(storeDocsDir));
+        var entrypoints = ReadEntrypoints(repoRoot, harnesses, StoreHasDocs(project.DocsDir));
         var main = ChooseMain(entrypoints);
-        var docs = PlanDocs(Path.Combine(repoRoot, ".claude", "docs"), storeDocsDir);
+        var docs = DocCopy.Plan(RepoDocs.DirIn(repoRoot), project.DocsDir);
 
         if (main is null && docs.Count == 0)
         {
             throw new ContexterError(
                 $"nothing to import from {repoRoot} — no harness project rules file and no .claude/docs");
         }
-        if (IsUpToDate(projectFile, main, docs))
+        if (IsUpToDate(project.ProjectFile, main, docs))
         {
-            Console.WriteLine($"[{name}] up to date — the store already matches this repo");
+            Report.Note($"[{name}] up to date — the store already matches this repo");
             return;
         }
 
-        var conflicts = FindConflicts(projectFile, main?.Content, docs);
+        var conflicts = FindConflicts(project.ProjectFile, main?.Content, docs);
         if (!OverridePrompt.Confirm(
                 $"[{name}] {conflicts.Count} store file(s) differ and would be overwritten:", conflicts, force))
         {
-            Console.Error.WriteLine($"[{name}] skipped — store left unchanged");
+            Report.Note($"[{name}] skipped — store left unchanged");
             return;
         }
 
-        // Seed the sync manifest with what the repo now holds, so the first sync
-        // back into this repo sees the adopted block / imported docs as ours (not
-        // an edit behind our back) and applies cleanly instead of prompting.
-        var state = SyncState.Load($"project-{name}");
+        var state = SyncState.Load(SyncState.ProjectManifest(name));
 
-        Directory.CreateDirectory(storeDocsDir);
+        Directory.CreateDirectory(project.DocsDir);
         if (main is not null)
         {
-            File.WriteAllText(projectFile, main.Content.TrimEnd() + "\n");
-            Console.WriteLine($"[{name}] {main.Rel} -> PROJECT.md");
-            // Adopt: move the content into a managed block so sync manages it in place.
+            File.WriteAllText(project.ProjectFile, main.Content.TrimEnd() + "\n");
+            Report.Note($"[{name}] {main.Rel} -> PROJECT.md");
             File.WriteAllText(main.Path, ManagedBlock.Upsert(null, main.Content));
-            Console.WriteLine($"[{name}] adopted {main.Rel} into a managed block");
+            Report.Note($"[{name}] adopted {main.Rel} into a managed block");
             RecordEntrypoints(state, entrypoints, main);
         }
-        else if (!File.Exists(projectFile))
+        else if (!File.Exists(project.ProjectFile))
         {
-            File.WriteAllText(projectFile, $"# {name}\n");
-            Console.WriteLine($"[{name}] created minimal PROJECT.md (imported docs only)");
+            File.WriteAllText(project.ProjectFile, $"# {name}\n");
+            Report.Note($"[{name}] created minimal PROJECT.md (imported docs only)");
         }
         foreach (var doc in docs)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(doc.Target)!);
-            File.Copy(doc.Source, doc.Target, overwrite: true);
+            doc.Copy();
             state.Hashes[doc.Source] = SyncState.Hash(File.ReadAllText(doc.Source));
         }
         if (docs.Count > 0)
         {
-            Console.WriteLine($"[{name}] {docs.Count} doc file(s) -> {storeDocsDir}");
+            Report.Note($"[{name}] {docs.Count} doc file(s) -> {project.DocsDir}");
         }
 
-        state.Save($"project-{name}");
+        state.Save(SyncState.ProjectManifest(name));
 
-        var stray = Path.Combine(projectDir, "CLAUDE.md");
+        var stray = Path.Combine(project.Dir, "CLAUDE.md");
         if (File.Exists(stray))
         {
-            Console.Error.WriteLine($"[{name}] note: {stray} is ignored — project rules live in PROJECT.md; delete it if it's a stale copy");
+            Report.Note($"[{name}] note: {stray} is ignored — project rules live in PROJECT.md; delete it if it's a stale copy");
         }
 
-        Console.WriteLine($"run 'llm-contexter project {name} sync' to push it to the other harnesses/repos");
+        Report.Note($"run 'llm-contexter project {name} sync' to push it to the other harnesses/repos");
     }
-
-    private sealed record DocCopy(string Source, string Target, string Rel);
 
     private sealed record Entrypoint(string Rel, string Path, string Content);
 
@@ -133,7 +132,7 @@ public static class ProjectImport
         }
         foreach (var other in entrypoints.Skip(1).Where(e => e.Content != chosen.Content))
         {
-            Console.Error.WriteLine(
+            Report.Note(
                 $"note: {other.Rel} differs from {chosen.Rel}; importing {chosen.Rel} — " +
                 $"the next sync will ask before overwriting {other.Rel}");
         }
@@ -225,23 +224,6 @@ public static class ProjectImport
                 state.Hashes.Remove(other.Path);
             }
         }
-    }
-
-    private static List<DocCopy> PlanDocs(string repoDocsDir, string storeDocsDir)
-    {
-        var copies = new List<DocCopy>();
-        if (!Directory.Exists(repoDocsDir))
-        {
-            return copies;
-        }
-
-        foreach (var source in Directory.GetFiles(repoDocsDir, "*", SearchOption.AllDirectories))
-        {
-            var rel = Path.GetRelativePath(repoDocsDir, source);
-            copies.Add(new DocCopy(source, Path.Combine(storeDocsDir, rel),
-                rel.Replace(Path.DirectorySeparatorChar, '/')));
-        }
-        return copies;
     }
 
     private static List<string> FindConflicts(string projectFile, string? mainContent, List<DocCopy> docs)

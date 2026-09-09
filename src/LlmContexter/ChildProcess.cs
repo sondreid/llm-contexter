@@ -8,7 +8,7 @@ namespace LlmContexter;
 /// in this process so the signal reaches the child's TUI without killing the
 /// wrapper mid-wait (.NET cannot execvp-replace itself).
 /// </summary>
-public static class ChildProcess
+internal static class ChildProcess
 {
     /// <summary>
     /// Starts <paramref name="argv"/> and waits, returning its exit code.

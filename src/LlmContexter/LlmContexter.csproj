@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.*" />
+    <InternalsVisibleTo Include="LlmContexter.Tests" />
   </ItemGroup>
 
 </Project>

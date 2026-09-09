@@ -11,7 +11,7 @@ namespace LlmContexter.Sessions;
 /// generic top-level role/content fallback. Lines it cannot interpret are
 /// skipped.
 /// </summary>
-public static class TranscriptRenderer
+internal static class TranscriptRenderer
 {
     public sealed record Turn(string Role, string Text);
 
@@ -20,24 +20,14 @@ public static class TranscriptRenderer
     public static IReadOnlyList<Turn> Turns(string transcriptPath)
     {
         var turns = new List<Turn>();
-        foreach (var line in File.ReadLines(transcriptPath))
+        foreach (var root in Jsonl.Read(transcriptPath))
         {
-            if (line.Length == 0 || line[0] != '{')
+            var (role, text) = ExtractTurn(root);
+            if (role is null || string.IsNullOrWhiteSpace(text))
             {
                 continue;
             }
-            JsonDocument doc;
-            try { doc = JsonDocument.Parse(line); }
-            catch (JsonException) { continue; }
-            using (doc)
-            {
-                var (role, text) = ExtractTurn(doc.RootElement);
-                if (role is null || string.IsNullOrWhiteSpace(text))
-                {
-                    continue;
-                }
-                turns.Add(new Turn(role, text.Trim()));
-            }
+            turns.Add(new Turn(role, text.Trim()));
         }
         if (turns.Count == 0)
         {
@@ -66,13 +56,11 @@ public static class TranscriptRenderer
 
         var type = root.TryGetProperty("type", out var t) ? t.GetString() : null;
 
-        // claude: {"type":"user"|"assistant","message":{"role":...,"content":...}}
         if (type is "user" or "assistant" && root.TryGetProperty("message", out var message))
         {
             return (type, ExtractContent(message));
         }
 
-        // codex rollout: {"type":"response_item","payload":{"type":"message","role":...,"content":[...]}}
         if (type == "response_item"
             && root.TryGetProperty("payload", out var payload)
             && payload.TryGetProperty("type", out var pt) && pt.GetString() == "message"
@@ -81,7 +69,6 @@ public static class TranscriptRenderer
             return (role.GetString(), ExtractContent(payload));
         }
 
-        // generic: {"role":...,"content":...}
         if (root.TryGetProperty("role", out var topRole))
         {
             return (topRole.GetString(), ExtractContent(root));

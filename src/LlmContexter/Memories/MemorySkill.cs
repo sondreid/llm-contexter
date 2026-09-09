@@ -7,20 +7,20 @@ namespace LlmContexter.Memories;
 /// Seeding is write-if-missing so user edits to the skill text survive; an
 /// already-seeded copy is therefore NOT updated when this text changes.
 /// </summary>
-public static class MemorySkill
+internal static class MemorySkill
 {
     public const string Name = "memory";
 
     private const string SkillMd = """
         ---
         name: memory
-        description: Store and recall knowledge shared across harnesses (claude, codex, grok) and across sessions. Use when the user says "remember this", "save for later", or asks "what do we know about ...", and when durable findings from this session would help future ones.
+        description: Store and recall knowledge shared across harnesses (claude, codex, cursor, grok) and across sessions. Use when the user says "remember this", "save for later", or asks "what do we know about ...", and when durable findings from this session would help future ones.
         ---
 
         # Cross-harness memory (llm-contexter)
 
         Memories are short, curated markdown briefings shared by every harness (a
-        coding CLI — claude, codex, grok) on this machine. They live in
+        coding CLI — claude, codex, cursor, grok) on this machine. They live in
         `~/.llm-contexter/memories/` and are accessed by running the `llm-contexter`
         CLI with your shell tool.
 
@@ -41,9 +41,11 @@ public static class MemorySkill
         EOF
         ```
 
-        Add `--project <repo-dirname>` when the memory only applies to one repo
-        (repo-dirname = the git root's directory name). Saving automatically re-syncs
-        the available skills to every harness. Memory content is never added to rules.
+        Use `--file <path>` instead of stdin when the body is already a file. Add
+        `--project <repo-dirname>` when the memory only applies to one repo
+        (repo-dirname = the git root's directory name); `--global` is the default.
+        Saving automatically re-syncs the available skills to every harness.
+        Memory content is never added to rules.
 
         ## Rules
 

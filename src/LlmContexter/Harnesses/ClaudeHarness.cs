@@ -12,34 +12,33 @@ namespace LlmContexter.Harnesses;
 /// event carrying session_id, assistant events with message content, and a
 /// final result event. Interactive resume is `claude --resume &lt;session_id&gt;`.
 /// </summary>
-public sealed class ClaudeHarness : Harness
+internal sealed class ClaudeHarness : Harness
 {
     public override string Name => "claude";
     public override string RulesFile => Path.Combine(Paths.Home, ".claude", "CLAUDE.md");
 
-    // Claude reads both ./CLAUDE.md and ./.claude/CLAUDE.md; we target the latter
-    // and strip our block from the former so project rules aren't loaded twice.
+    /// <summary>
+    /// Claude reads both ./CLAUDE.md and ./.claude/CLAUDE.md. Project sync targets
+    /// the latter and strips the block from the former so rules are not loaded twice.
+    /// </summary>
     public override string ProjectRulesRelativePath => Path.Combine(".claude", "CLAUDE.md");
     public override IReadOnlyList<string> ProjectRulesLegacyPaths => new[] { "CLAUDE.md" };
 
     private static string SkillsRoot => Path.Combine(Paths.Home, ".claude", "skills");
     public override string? PrunableSkillsRoot => SkillsRoot;
 
-    public override List<string> SyncSkills(IReadOnlyList<Skill> skills)
-    {
-        var written = new List<string>();
-        foreach (var skill in skills)
-        {
-            written.AddRange(CopyTree(skill.Dir, Path.Combine(SkillsRoot, skill.Name)));
-        }
-        return written;
-    }
+    public override List<string> SyncSkills(IReadOnlyList<Skill> skills) => CopySkillsTo(SkillsRoot, skills);
 
     /// <summary>Transcripts land in a per-cwd directory: the path with every non-alphanumeric character flattened to '-'.</summary>
     private static string CwdDir(string cwd) =>
         Path.Combine(Paths.Home, ".claude", "projects",
             new string(cwd.Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray()));
 
+    /// <summary>
+    /// Searches this cwd's directory when it exists so concurrent sessions elsewhere
+    /// are not swept up, and falls back to the whole tree when the slug guess misses.
+    /// The fallback is safe here only because capture bounds results by the launch window.
+    /// </summary>
     public override IEnumerable<string> FindSessionTranscripts(string cwd, DateTime sinceUtc)
     {
         var root = Path.Combine(Paths.Home, ".claude", "projects");
@@ -47,9 +46,6 @@ public sealed class ClaudeHarness : Harness
         {
             return Enumerable.Empty<string>();
         }
-        // Search only this cwd's directory when it exists so concurrent sessions
-        // elsewhere aren't swept up; fall back to the whole tree if the slug guess
-        // misses. Safe here because the caller bounds results by the launch window.
         var cwdDir = CwdDir(cwd);
         var searchRoot = Directory.Exists(cwdDir) ? cwdDir : root;
         return Directory.GetFiles(searchRoot, "*.jsonl", SearchOption.AllDirectories)
@@ -73,28 +69,11 @@ public sealed class ClaudeHarness : Harness
             .FirstOrDefault();
     }
 
-    // The transcript filename is the session id (<session-id>.jsonl).
+    /// <summary>The transcript filename is the session id.</summary>
     public override string? TryExtractSessionId(string transcriptPath) =>
         Path.GetFileNameWithoutExtension(transcriptPath);
 
-    public override int ImportSkills()
-    {
-        if (!Directory.Exists(SkillsRoot))
-        {
-            return 0;
-        }
-        var count = 0;
-        foreach (var dir in Directory.GetDirectories(SkillsRoot))
-        {
-            if (!File.Exists(Path.Combine(dir, "SKILL.md")))
-            {
-                continue;
-            }
-            CopyTree(dir, Path.Combine(Paths.SkillsDir, Path.GetFileName(dir)));
-            count++;
-        }
-        return count;
-    }
+    public override int ImportSkills() => ImportSkillsFrom(SkillsRoot);
 
     public override string[]? ResumeCommand(string sessionId) =>
         new[] { "claude", "--resume", sessionId };
@@ -102,6 +81,9 @@ public sealed class ClaudeHarness : Harness
     /// <summary>Delegation is advertised in the prompt, so it must also be permitted —
     /// headless runs cannot ask. Narrow rules: only our own spawn command, by
     /// bare name and by the exact path of the running binary.</summary>
+    /// <summary>The router only classifies; one turn keeps it from doing any work.</summary>
+    private static readonly string[] RouterArgs = { "--max-turns", "1" };
+
     private static string SpawnPermissions =>
         $"Bash(llm-contexter agents spawn:*),Bash({SelfExe.Path} agents spawn:*)";
 
@@ -111,8 +93,7 @@ public sealed class ClaudeHarness : Harness
         var args = new List<string> { "-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose" };
         if (kind == RunKind.Router)
         {
-            // the router only classifies — never let it wander off doing work
-            args.AddRange(new[] { "--max-turns", "1" });
+            args.AddRange(RouterArgs);
         }
         else
         {
@@ -132,57 +113,46 @@ public sealed class ClaudeHarness : Harness
 
         string? sessionId = null, result = null;
         var denials = new List<string>();
-        while (process.StandardOutput.ReadLine() is { } line)
+        foreach (var root in Jsonl.Read(process.StandardOutput))
         {
-            if (line.Length == 0 || line[0] != '{')
+            var type = root.TryGetProperty("type", out var t) ? t.GetString() : null;
+            switch (type)
             {
-                continue;
-            }
-            JsonDocument doc;
-            try { doc = JsonDocument.Parse(line); }
-            catch (JsonException) { continue; }
-            using (doc)
-            {
-                var root = doc.RootElement;
-                var type = root.TryGetProperty("type", out var t) ? t.GetString() : null;
-                switch (type)
-                {
-                    case "system" when root.TryGetProperty("session_id", out var sid):
-                        sessionId = sid.GetString();
-                        break;
-                    case "assistant" when !quiet:
-                        if (root.TryGetProperty("message", out var msg) &&
-                            msg.TryGetProperty("content", out var content) &&
-                            content.ValueKind == JsonValueKind.Array)
+                case "system" when root.TryGetProperty("session_id", out var sid):
+                    sessionId = sid.GetString();
+                    break;
+                case "assistant" when !quiet:
+                    if (root.TryGetProperty("message", out var msg) &&
+                        msg.TryGetProperty("content", out var content) &&
+                        content.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var part in content.EnumerateArray())
                         {
-                            foreach (var part in content.EnumerateArray())
+                            if (part.TryGetProperty("type", out var pt) && pt.GetString() == "text")
                             {
-                                if (part.TryGetProperty("type", out var pt) && pt.GetString() == "text")
-                                {
-                                    Console.WriteLine(part.GetProperty("text").GetString());
-                                }
+                                Console.WriteLine(part.GetProperty("text").GetString());
                             }
                         }
-                        break;
-                    case "result":
-                        if (root.TryGetProperty("result", out var r) && r.ValueKind == JsonValueKind.String)
+                    }
+                    break;
+                case "result":
+                    if (root.TryGetProperty("result", out var r) && r.ValueKind == JsonValueKind.String)
+                    {
+                        result = r.GetString();
+                    }
+                    if (root.TryGetProperty("permission_denials", out var pd) && pd.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var denial in pd.EnumerateArray())
                         {
-                            result = r.GetString();
+                            var tool = denial.TryGetProperty("tool_name", out var tn) ? tn.GetString() : "?";
+                            var detail = denial.TryGetProperty("tool_input", out var ti) &&
+                                         ti.TryGetProperty("command", out var cmd)
+                                ? cmd.GetString()
+                                : denial.TryGetProperty("tool_input", out var raw) ? raw.GetRawText() : "";
+                            denials.Add($"{tool}: {detail}");
                         }
-                        if (root.TryGetProperty("permission_denials", out var pd) && pd.ValueKind == JsonValueKind.Array)
-                        {
-                            foreach (var denial in pd.EnumerateArray())
-                            {
-                                var tool = denial.TryGetProperty("tool_name", out var tn) ? tn.GetString() : "?";
-                                var detail = denial.TryGetProperty("tool_input", out var ti) &&
-                                             ti.TryGetProperty("command", out var cmd)
-                                    ? cmd.GetString()
-                                    : denial.TryGetProperty("tool_input", out var raw) ? raw.GetRawText() : "";
-                                denials.Add($"{tool}: {detail}");
-                            }
-                        }
-                        break;
-                }
+                    }
+                    break;
             }
         }
         process.WaitForExit();

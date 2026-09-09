@@ -3,13 +3,13 @@ using System.Text.Json;
 namespace LlmContexter.Agents;
 
 /// <summary>A harness+model pair, plus optional extra CLI args (e.g. permission flags).</summary>
-public sealed record ModelRef(string Harness, string Model, string[]? Args = null);
+internal sealed record ModelRef(string Harness, string Model, string[]? Args = null);
 
 /// <summary>
 /// ~/.llm-contexter/agents/config.json — which model does what. The starter
 /// (router) classifies the task; tiers map its answer to the base model.
 /// </summary>
-public sealed class AgentsConfig
+internal sealed class AgentsConfig
 {
     private static readonly JsonSerializerOptions Json = new()
     {

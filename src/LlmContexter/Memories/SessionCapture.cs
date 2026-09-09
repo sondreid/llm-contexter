@@ -1,5 +1,6 @@
 using System.Text.Json;
 using LlmContexter.Harnesses;
+using LlmContexter.Store;
 
 namespace LlmContexter.Memories;
 
@@ -9,7 +10,7 @@ namespace LlmContexter.Memories;
 /// best-effort: runs only after the child has exited, uses nothing but file
 /// copies, and never alters the launch exit code.
 /// </summary>
-public static class SessionCapture
+internal static class SessionCapture
 {
     public sealed record CapturedTranscript(string NativePath, string StoredPath);
 
@@ -32,14 +33,14 @@ public static class SessionCapture
                     Cwd = cwd,
                     ExitCode = exitCode,
                     CapturedUtc = DateTime.UtcNow,
-                }, MetaOptions));
+                }, JsonOptions.Indented));
                 captured.Add(new CapturedTranscript(native, stored));
-                Console.Error.WriteLine($"[memory] captured session {harness.Name}/{id}");
+                Report.Note($"[memory] captured session {harness.Name}/{id}");
             }
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"warning: session capture failed ({e.Message}) — the CLI itself was unaffected");
+            Report.Note($"warning: session capture failed ({e.Message}) — the CLI itself was unaffected");
         }
         return captured;
     }
@@ -52,8 +53,6 @@ public static class SessionCapture
         public int ExitCode { get; set; }
         public DateTime CapturedUtc { get; set; }
     }
-
-    private static readonly JsonSerializerOptions MetaOptions = new() { WriteIndented = true };
 
     public sealed record CapturedSession(string Harness, string Id, string Dir, SessionMeta? Meta);
 

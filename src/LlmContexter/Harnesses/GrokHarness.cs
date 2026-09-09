@@ -7,7 +7,7 @@ namespace LlmContexter.Harnesses;
 /// target yet, so skill sync is a no-op for now, and no headless or resume
 /// support (the base class defaults cover both).
 /// </summary>
-public sealed class GrokHarness : Harness
+internal sealed class GrokHarness : Harness
 {
     public override string Name => "grok";
     public override string RulesFile => Path.Combine(Paths.Home, ".grok", "GROK.md");

@@ -6,14 +6,14 @@ namespace LlmContexter.Sessions;
 /// narrow: a loose one has models reading transcripts out of curiosity, which is
 /// expensive and mostly noise.
 /// </summary>
-public static class SessionsSkill
+internal static class SessionsSkill
 {
     public const string Name = "sessions";
 
     public const string SkillMd = """
         ---
         name: sessions
-        description: Read what another coding session did, or hand this session's context to a different harness (claude, codex, grok). Use when the user refers to work done in another session or another CLI, asks to continue or pick up earlier work, or asks to move this task to a different harness. Not for browsing — only reach for a session you have a reason to read.
+        description: Read what another coding session did, or hand this session's context to a different harness (claude, codex, cursor, grok). Use when the user refers to work done in another session or another CLI, asks to continue or pick up earlier work, or asks to move this task to a different harness. Not for browsing — only reach for a session you have a reason to read.
         ---
 
         # Sessions across harnesses (llm-contexter)
@@ -44,7 +44,9 @@ public static class SessionsSkill
         another agent is doing right now, in another terminal. The output is labelled
         as live, and it may have grown by the time you act on it. Claude and codex
         sessions can be read live; when no transcript can be attributed to the
-        session's working directory the command refuses rather than guess.
+        session's working directory the command refuses rather than guess. Cursor
+        keeps its chats in a database llm-contexter does not read, so cursor
+        sessions appear in `list` and `active` but have nothing to read out.
 
         ## Hand a session to another harness
 

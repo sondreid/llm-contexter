@@ -4,7 +4,7 @@ namespace LlmContexter;
 /// Well-known locations. The canonical store is the single source of truth that
 /// gets synced out to each harness's native config location.
 /// </summary>
-public static class Paths
+internal static class Paths
 {
     public static string Home =>
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -26,4 +26,18 @@ public static class Paths
     public static string AgentsConfigFile => Path.Combine(AgentsDir, "config.json");
     public static string StarterPromptFile => Path.Combine(AgentsDir, "starter-prompt.md");
     public static string AgentsDbFile => Path.Combine(AgentsDir, "agents.db");
+
+    /// <summary>The enclosing git root of <paramref name="cwd"/> (a .git directory, or file for a worktree), or null outside a repository.</summary>
+    public static string? GitRoot(string cwd)
+    {
+        for (var dir = new DirectoryInfo(cwd); dir is not null; dir = dir.Parent)
+        {
+            var marker = Path.Combine(dir.FullName, ".git");
+            if (Directory.Exists(marker) || File.Exists(marker))
+            {
+                return dir.FullName;
+            }
+        }
+        return null;
+    }
 }

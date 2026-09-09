@@ -10,7 +10,7 @@ namespace LlmContexter.Harnesses;
 /// layout, where it writes session transcripts, and — where supported — how to
 /// run it headless and resume it.
 /// </summary>
-public abstract class Harness
+internal abstract class Harness
 {
     /// <summary>
     /// Every harness llm-contexter knows about. The one registry: dispatch,
@@ -112,6 +112,35 @@ public abstract class Harness
     public virtual RunResult RunHeadless(RunKind kind, string model, string prompt, string? systemPrompt,
         string[]? extraArgs, IReadOnlyDictionary<string, string> env, Action<int> onStarted, bool quiet) =>
         throw new ContexterError($"no headless runner for harness '{Name}' (supported: claude, codex)");
+
+    /// <summary>Copies every canonical skill into &lt;root&gt;/&lt;name&gt;/ verbatim; returns the files written.</summary>
+    protected static List<string> CopySkillsTo(string root, IReadOnlyList<Skill> skills)
+    {
+        var written = new List<string>();
+        foreach (var skill in skills)
+        {
+            written.AddRange(CopyTree(skill.Dir, Path.Combine(root, skill.Name)));
+        }
+        return written;
+    }
+
+    /// <summary>Copies every skill directory under <paramref name="root"/> into the canonical store; returns how many.</summary>
+    protected static int ImportSkillsFrom(string root)
+    {
+        var count = 0;
+        foreach (var dir in SkillDirs(root))
+        {
+            CopyTree(dir, Path.Combine(Paths.SkillsDir, Path.GetFileName(dir)));
+            count++;
+        }
+        return count;
+    }
+
+    /// <summary>Subdirectories of <paramref name="root"/> that hold a SKILL.md.</summary>
+    protected static IEnumerable<string> SkillDirs(string root) =>
+        Directory.Exists(root)
+            ? Directory.GetDirectories(root).Where(d => File.Exists(Path.Combine(d, Skill.FileName)))
+            : Enumerable.Empty<string>();
 
     protected static List<string> CopyTree(string sourceDir, string targetDir)
     {

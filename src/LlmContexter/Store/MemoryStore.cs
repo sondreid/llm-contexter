@@ -1,8 +1,6 @@
-using System.Text.RegularExpressions;
-
 namespace LlmContexter.Store;
 
-public sealed record Memory(string Name, string File, string? Description, string Scope, string? Created);
+internal sealed record Memory(string Name, string File, string? Description, string Scope, string? Created);
 
 /// <summary>
 /// Memories under ~/.llm-contexter/memories: one &lt;name&gt;.md per memory
@@ -10,33 +8,37 @@ public sealed record Memory(string Name, string File, string? Description, strin
 /// index. A memory is a distilled briefing, not a transcript — raw session
 /// transcripts live separately under memories/sessions/.
 /// </summary>
-public sealed class MemoryStore
+internal static class MemoryStore
 {
     public const string GlobalScope = "global";
 
-    public IReadOnlyList<Memory> List()
+    /// <summary>The scope value that limits a memory to one repo, by git-root directory name.</summary>
+    public static string ProjectScope(string? repoName) => $"project:{repoName}";
+
+    public static IReadOnlyList<Memory> List()
     {
         if (!Directory.Exists(Paths.MemoriesDir))
         {
             return Array.Empty<Memory>();
         }
         return Directory.GetFiles(Paths.MemoriesDir, "*.md")
-            .Where(f => !Path.GetFileName(f).Equals("MEMORY.md", StringComparison.Ordinal))
+            .Where(f => !Path.GetFileName(f)
+                .Equals(Path.GetFileName(Paths.MemoryIndexFile), StringComparison.Ordinal))
             .OrderBy(f => f, StringComparer.Ordinal)
             .Select(Load)
             .ToList();
     }
 
-    public Memory? Get(string name)
+    public static Memory? Get(string name)
     {
         var file = FileFor(name);
         return File.Exists(file) ? Load(file) : null;
     }
 
-    public string LoadBody(Memory memory) =>
+    public static string LoadBody(Memory memory) =>
         Markdown.StripFrontmatter(File.ReadAllText(memory.File)).TrimEnd();
 
-    public Memory Save(string name, string body, string? description, string? scope)
+    public static Memory Save(string name, string body, string? description, string? scope)
     {
         ValidateName(name);
         if (string.IsNullOrWhiteSpace(body))
@@ -56,7 +58,7 @@ public sealed class MemoryStore
         return Get(name)!;
     }
 
-    public void Delete(string name)
+    public static void Delete(string name)
     {
         var file = FileFor(name);
         if (!File.Exists(file))
@@ -67,7 +69,7 @@ public sealed class MemoryStore
         RewriteIndex();
     }
 
-    public IReadOnlyList<Memory> Search(string query) =>
+    public static IReadOnlyList<Memory> Search(string query) =>
         List().Where(m =>
                 m.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || (m.Description?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)
@@ -76,10 +78,10 @@ public sealed class MemoryStore
 
     /// <summary>True if the memory is global or scoped to the given repo (git root dir name).</summary>
     public static bool InScope(Memory memory, string? repoName) =>
-        memory.Scope == GlobalScope || memory.Scope == $"project:{repoName}";
+        memory.Scope == GlobalScope || memory.Scope == ProjectScope(repoName);
 
     /// <summary>Regenerates the human-readable MEMORY.md index.</summary>
-    public void RewriteIndex()
+    public static void RewriteIndex()
     {
         Directory.CreateDirectory(Paths.MemoriesDir);
         var memories = List();
@@ -91,17 +93,8 @@ public sealed class MemoryStore
     }
 
     /// <summary>Git root directory name for cwd, used to match project:&lt;repo&gt; scopes. Null outside a repo.</summary>
-    public static string? CurrentRepoName()
-    {
-        for (var dir = new DirectoryInfo(Directory.GetCurrentDirectory()); dir is not null; dir = dir.Parent)
-        {
-            if (Directory.Exists(Path.Combine(dir.FullName, ".git")) || File.Exists(Path.Combine(dir.FullName, ".git")))
-            {
-                return dir.Name;
-            }
-        }
-        return null;
-    }
+    public static string? CurrentRepoName() =>
+        Paths.GitRoot(Directory.GetCurrentDirectory()) is { } root ? Path.GetFileName(root) : null;
 
     private static string FileFor(string name) => Path.Combine(Paths.MemoriesDir, $"{name}.md");
 
@@ -118,9 +111,10 @@ public sealed class MemoryStore
 
     private static void ValidateName(string name)
     {
-        if (!Regex.IsMatch(name, "^[a-z0-9][a-z0-9-]{0,63}$") || name is "memory" or "sessions")
+        Names.RequireKebab(name, "memory");
+        if (name is Memories.MemorySkill.Name or Sessions.SessionsSkill.Name)
         {
-            throw new ContexterError($"invalid memory name '{name}' — use kebab-case (lowercase letters, digits, dashes)");
+            throw new ContexterError($"'{name}' is reserved for the built-in skill of that name");
         }
     }
 }

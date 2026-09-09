@@ -8,17 +8,21 @@ namespace LlmContexter.Sync;
 /// harness. Building it walks the memories and skills directories, so it must not
 /// happen per harness — that is the launch path.
 /// </summary>
-public sealed record SyncPlan(string? RulesBlock, IReadOnlyList<Skill> Skills)
+internal sealed record SyncPlan(string? RulesBlock, IReadOnlyList<Skill> Skills)
 {
-    public static SyncPlan Build(CanonicalStore store)
+    /// <summary>
+    /// Reads everything the store contributes to a sync, seeding the built-in
+    /// skills (memory, sessions) into the store first so they are part of it.
+    /// </summary>
+    public static SyncPlan BuildAndSeedBuiltInSkills()
     {
         Memories.MemorySkill.EnsureSeeded();
         Sessions.SessionsSkill.EnsureSeeded();
-        return new SyncPlan(SyncEngine.ComposeRulesBlock(store), store.ListSkills());
+        return new SyncPlan(SyncEngine.ComposeRulesBlock(), CanonicalStore.ListSkills());
     }
 }
 
-public static class SyncEngine
+internal static class SyncEngine
 {
     public static void Sync(Harness harness, SyncPlan plan)
     {
@@ -30,30 +34,33 @@ public static class SyncEngine
     /// What the managed global rules block should contain: only userrules.
     /// Null when there are no userrules to sync.
     /// </summary>
-    public static string? ComposeRulesBlock(CanonicalStore store) => store.LoadUserRules();
+    public static string? ComposeRulesBlock() => CanonicalStore.LoadUserRules();
 
+    /// <summary>
+    /// Writes the userrules block into the harness's global rules file. With no
+    /// userrules in the store, a block left by an earlier sync is removed instead
+    /// so it cannot go stale.
+    /// </summary>
     private static void SyncRules(Harness harness, string? rules)
     {
         var path = harness.RulesFile;
         if (path is null)
         {
-            Console.WriteLine($"[{harness.Name}] no global rules file — its rules are project-level only, see 'project <name> sync'");
+            Report.Note($"[{harness.Name}] no global rules file — its rules are project-level only, see 'project <name> sync'");
             return;
         }
 
         if (rules is null)
         {
-            // Nothing to sync — but an earlier sync may have left a block
-            // after userrules were removed, which would go stale.
             if (File.Exists(path) &&
                 File.ReadAllText(path) is var text &&
                 ManagedBlock.Extract(text) is not null)
             {
                 File.WriteAllText(path, ManagedBlock.Strip(text));
-                Console.WriteLine($"[{harness.Name}] removed managed block (store is empty)");
+                Report.Note($"[{harness.Name}] removed managed block (store is empty)");
                 return;
             }
-            Console.WriteLine(
+            Report.Note(
                 $"[{harness.Name}] no userrules at {Paths.UserRules} — skipping. " +
                 $"Seed them with 'llm-contexter rules edit' or 'llm-contexter import <harness>'.");
             return;
@@ -63,25 +70,25 @@ public static class SyncEngine
         var existing = File.Exists(path) ? File.ReadAllText(path) : null;
         if (existing is not null && !string.IsNullOrWhiteSpace(ManagedBlock.Strip(existing)))
         {
-            Console.Error.WriteLine(
+            Report.Note(
                 $"[{harness.Name}] warning: {path} contains unmanaged rules outside the llm-contexter block — " +
                 $"{harness.Name} loads them in addition to synced userrules");
         }
         var updated = ManagedBlock.Upsert(existing, rules);
         if (updated == existing)
         {
-            Console.WriteLine($"[{harness.Name}] rules up to date");
+            Report.Note($"[{harness.Name}] rules up to date");
             return;
         }
         File.WriteAllText(path, updated);
-        Console.WriteLine($"[{harness.Name}] rules -> {path}");
+        Report.Note($"[{harness.Name}] rules -> {path}");
     }
 
     private static void SyncSkills(Harness harness, IReadOnlyList<Skill> skills)
     {
         if (!harness.SupportsSkills)
         {
-            Console.WriteLine($"[{harness.Name}] skill sync not supported yet — skipping");
+            Report.Note($"[{harness.Name}] skill sync not supported yet — skipping");
             return;
         }
 
@@ -102,7 +109,7 @@ public static class SyncEngine
         state.Save(harness.Name);
 
         var staleNote = stale.Count > 0 ? $", removed {stale.Count} stale file(s)" : "";
-        Console.WriteLine($"[{harness.Name}] {skills.Count} skill(s) synced{staleNote}");
+        Report.Note($"[{harness.Name}] {skills.Count} skill(s) synced{staleNote}");
     }
 
     internal static void PruneEmptyDirs(string root)

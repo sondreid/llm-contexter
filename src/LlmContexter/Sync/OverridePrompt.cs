@@ -7,7 +7,7 @@ namespace LlmContexter.Sync;
 /// confirms. A non-interactive session never prompts (Invariant #5) — it warns
 /// and returns false so the divergent write is skipped.
 /// </summary>
-public static class OverridePrompt
+internal static class OverridePrompt
 {
     public static bool Confirm(string lead, IReadOnlyList<string> items, bool force)
     {
@@ -16,20 +16,20 @@ public static class OverridePrompt
             return true;
         }
 
-        Console.Error.WriteLine(lead);
+        Report.Note(lead);
         foreach (var item in items)
         {
-            Console.Error.WriteLine($"    {item}");
+            Report.Note($"    {item}");
         }
 
         if (force)
         {
-            Console.Error.WriteLine("    --force given — overriding.");
+            Report.Note("    --force given — overriding.");
             return true;
         }
         if (Console.IsInputRedirected)
         {
-            Console.Error.WriteLine("    non-interactive session — leaving them unchanged (re-run with --force to override).");
+            Report.Note("    non-interactive session — leaving them unchanged (re-run with --force to override).");
             return false;
         }
         Console.Error.Write("    override? [y/N] ");

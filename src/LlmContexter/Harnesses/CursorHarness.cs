@@ -28,47 +28,22 @@ namespace LlmContexter.Harnesses;
 /// so agents-mode support is possible; it is deliberately not implemented until
 /// the stream event shape has been verified against a real run.
 /// </summary>
-public sealed class CursorHarness : Harness
+internal sealed class CursorHarness : Harness
 {
     public override string Name => "cursor";
 
-    // The binary is `cursor-agent`; plain `cursor` is the IDE launcher.
+    /// <summary>Plain `cursor` is the IDE launcher; the terminal agent is `cursor-agent`.</summary>
     public override string Executable => "cursor-agent";
 
     public override string? RulesFile => null;
 
-    // Shared with codex on purpose — cursor reads the repo-root AGENTS.md.
+    /// <summary>Shared with codex on purpose: cursor reads the repo-root AGENTS.md.</summary>
     public override string ProjectRulesRelativePath => "AGENTS.md";
 
     private static string SkillsRoot => Path.Combine(Paths.Home, ".cursor", "skills");
     public override string? PrunableSkillsRoot => SkillsRoot;
 
-    public override List<string> SyncSkills(IReadOnlyList<Skill> skills)
-    {
-        var written = new List<string>();
-        foreach (var skill in skills)
-        {
-            written.AddRange(CopyTree(skill.Dir, Path.Combine(SkillsRoot, skill.Name)));
-        }
-        return written;
-    }
+    public override List<string> SyncSkills(IReadOnlyList<Skill> skills) => CopySkillsTo(SkillsRoot, skills);
 
-    public override int ImportSkills()
-    {
-        if (!Directory.Exists(SkillsRoot))
-        {
-            return 0;
-        }
-        var count = 0;
-        foreach (var dir in Directory.GetDirectories(SkillsRoot))
-        {
-            if (!File.Exists(Path.Combine(dir, "SKILL.md")))
-            {
-                continue;
-            }
-            CopyTree(dir, Path.Combine(Paths.SkillsDir, Path.GetFileName(dir)));
-            count++;
-        }
-        return count;
-    }
+    public override int ImportSkills() => ImportSkillsFrom(SkillsRoot);
 }

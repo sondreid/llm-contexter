@@ -4,6 +4,21 @@ using LlmContexter.Store;
 namespace LlmContexter.Sync;
 
 /// <summary>
+/// Where a repo keeps the docs a project sync copies into it.
+/// <see cref="IndexPrefix"/> is the same location as it appears in the generated
+/// listing inside the managed block: repo-relative and '/' separated.
+/// </summary>
+internal static class RepoDocs
+{
+    private const string Dir = ".claude";
+    private const string Subdir = "docs";
+
+    public const string IndexPrefix = Dir + "/" + Subdir + "/";
+
+    public static string DirIn(string repoRoot) => Path.Combine(repoRoot, Dir, Subdir);
+}
+
+/// <summary>
 /// Materializes a project doc set into a repo (store -> repo, one direction).
 /// PROJECT.md becomes a managed block in each harness's project-level file;
 /// docs/ is copied to .claude/docs/ and indexed from the block.
@@ -19,12 +34,10 @@ namespace LlmContexter.Sync;
 /// Per-harness project entrypoints come from each adapter's
 /// <see cref="Harness.ProjectRulesRelativePath"/>.
 /// </summary>
-public static class ProjectSync
+internal static class ProjectSync
 {
     public static void Sync(Project project, string repoRoot, IReadOnlyList<Harness> allHarnesses, bool force)
     {
-        // Several harnesses can share one project entrypoint — cursor and codex
-        // both read the repo-root AGENTS.md — so write each file once.
         var harnesses = DistinctByEntrypoint(allHarnesses);
 
         var content = File.ReadAllText(project.ProjectFile).Trim();
@@ -33,18 +46,18 @@ public static class ProjectSync
             throw new ContexterError($"{project.ProjectFile} is empty — nothing to sync");
         }
 
-        var docs = PlanDocs(project, repoRoot);
+        var docs = DocCopy.Plan(project.DocsDir, RepoDocs.DirIn(repoRoot));
         if (docs.Count > 0)
         {
-            content += "\n\n" + DocsIndex.Build(docs.Select(d => d.IndexEntry));
+            content += "\n\n" + DocsIndex.Build(docs.Select(IndexEntry));
         }
 
-        var state = SyncState.Load($"project-{project.Name}");
+        var state = SyncState.Load(SyncState.ProjectManifest(project.Name));
 
         var divergences = FindDivergences(repoRoot, harnesses, content, docs, state);
         if (!ConfirmOverride(project, divergences, force))
         {
-            Console.Error.WriteLine($"[{project.Name}] skipped — repo left unchanged");
+            Report.Note($"[{project.Name}] skipped — repo left unchanged");
             return;
         }
 
@@ -60,7 +73,7 @@ public static class ProjectSync
             state.Hashes[Path.Combine(repoRoot, harness.ProjectRulesRelativePath)] = blockHash;
         }
 
-        CleanupStale(project, written, state, Path.Combine(repoRoot, ".claude", "docs"));
+        CleanupStaleAndSaveManifest(project, written, state, RepoDocs.DirIn(repoRoot));
     }
 
     /// <summary>
@@ -70,25 +83,8 @@ public static class ProjectSync
     internal static List<Harness> DistinctByEntrypoint(IReadOnlyList<Harness> harnesses) =>
         harnesses.GroupBy(h => h.ProjectRulesRelativePath).Select(g => g.First()).ToList();
 
-    private sealed record DocCopy(string Source, string Target, string IndexEntry);
-
-    private static List<DocCopy> PlanDocs(Project project, string repoRoot)
-    {
-        var copies = new List<DocCopy>();
-        if (!Directory.Exists(project.DocsDir))
-        {
-            return copies;
-        }
-
-        foreach (var source in Directory.GetFiles(project.DocsDir, "*", SearchOption.AllDirectories))
-        {
-            var relative = Path.GetRelativePath(project.DocsDir, source);
-            var target = Path.Combine(repoRoot, ".claude", "docs", relative);
-            var index = ".claude/docs/" + relative.Replace(Path.DirectorySeparatorChar, '/');
-            copies.Add(new DocCopy(source, target, index));
-        }
-        return copies;
-    }
+    /// <summary>How a copied doc is listed in the managed block: repo-relative, '/' separated.</summary>
+    private static string IndexEntry(DocCopy doc) => RepoDocs.IndexPrefix + doc.Rel;
 
     /// <summary>
     /// Targets we would overwrite whose on-disk content differs from what we last
@@ -109,7 +105,7 @@ public static class ProjectSync
             }
             if (SyncState.Hash(File.ReadAllText(doc.Target)) != state.Hashes.GetValueOrDefault(doc.Target))
             {
-                divergences.Add(doc.IndexEntry);
+                divergences.Add(IndexEntry(doc));
             }
         }
 
@@ -148,11 +144,11 @@ public static class ProjectSync
         var updated = ManagedBlock.Upsert(existing, content);
         if (updated == existing)
         {
-            Console.WriteLine($"[{project.Name}] {harness.ProjectRulesRelativePath} up to date");
+            Report.Note($"[{project.Name}] {harness.ProjectRulesRelativePath} up to date");
             return;
         }
         File.WriteAllText(target, updated);
-        Console.WriteLine($"[{project.Name}] docs -> {harness.ProjectRulesRelativePath}");
+        Report.Note($"[{project.Name}] docs -> {harness.ProjectRulesRelativePath}");
     }
 
     /// <summary>
@@ -185,7 +181,7 @@ public static class ProjectSync
             {
                 File.WriteAllText(target, remainder + "\n");
             }
-            Console.WriteLine($"[{project.Name}] removed legacy block from {legacy}");
+            Report.Note($"[{project.Name}] removed legacy block from {legacy}");
         }
     }
 
@@ -194,21 +190,24 @@ public static class ProjectSync
         var written = new List<string>();
         foreach (var doc in docs)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(doc.Target)!);
-            File.Copy(doc.Source, doc.Target, overwrite: true);
+            doc.Copy();
             written.Add(doc.Target);
         }
         if (written.Count > 0)
         {
-            Console.WriteLine($"[{project.Name}] {written.Count} doc file(s) -> .claude/docs/");
+            Report.Note($"[{project.Name}] {written.Count} doc file(s) -> {RepoDocs.IndexPrefix}");
         }
         return written;
     }
 
-    private static void CleanupStale(Project project, List<string> written, SyncState state, string docsRoot)
+    /// <summary>
+    /// Deletes doc copies the store no longer has, then records what we wrote.
+    /// The manifest is per project; doc copies are the only files we own in the
+    /// repo (the per-harness files are only ever touched inside the managed block).
+    /// </summary>
+    private static void CleanupStaleAndSaveManifest(
+        Project project, List<string> written, SyncState state, string docsRoot)
     {
-        // Manifest is per project; doc copies are the only files we own in the
-        // repo (the per-harness files are only ever touched inside the managed block).
         var stale = state.Files.Except(written).Where(File.Exists).ToList();
         foreach (var file in stale)
         {
@@ -217,13 +216,13 @@ public static class ProjectSync
         }
         if (stale.Count > 0)
         {
-            Console.WriteLine($"[{project.Name}] removed {stale.Count} stale doc file(s)");
+            Report.Note($"[{project.Name}] removed {stale.Count} stale doc file(s)");
             if (Directory.Exists(docsRoot))
             {
                 SyncEngine.PruneEmptyDirs(docsRoot);
             }
         }
         state.Files = written;
-        state.Save($"project-{project.Name}");
+        state.Save(SyncState.ProjectManifest(project.Name));
     }
 }
