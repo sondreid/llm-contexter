@@ -6,9 +6,8 @@ namespace LlmContexter.Harnesses;
 
 /// <summary>
 /// OpenAI Codex CLI. Rules: ~/.codex/AGENTS.md (global instructions).
-/// Codex has no skill directories; the closest native concept is custom
-/// prompts (~/.codex/prompts/&lt;name&gt;.md), so each skill's SKILL.md body is
-/// flattened into one prompt file, invokable as /&lt;name&gt;. Headless:
+/// Skills: ~/.agents/skills/&lt;name&gt;/, copied verbatim from the canonical store.
+/// Import also reads user skills from ~/.codex/skills. Headless:
 /// `codex exec ... --json` emits JSONL — thread.started carries the thread id,
 /// item.completed events carry agent messages; the final message is also
 /// written via --output-last-message. Interactive resume is
@@ -21,17 +20,23 @@ public sealed class CodexHarness : Harness
     public override string RulesFile => Path.Combine(Paths.Home, ".codex", "AGENTS.md");
     public override string ProjectRulesRelativePath => "AGENTS.md";
 
-    private static string PromptsDir => Path.Combine(Paths.Home, ".codex", "prompts");
+    private static string SkillsRoot => Path.Combine(Paths.Home, ".agents", "skills");
+    private static string LegacySkillsRoot => Path.Combine(Paths.Home, ".codex", "skills");
+    public override string? PrunableSkillsRoot => SkillsRoot;
 
     public override List<string> SyncSkills(IReadOnlyList<Skill> skills)
     {
         var written = new List<string>();
         foreach (var skill in skills)
         {
-            var target = Path.Combine(PromptsDir, $"{skill.Name}.md");
-            Directory.CreateDirectory(PromptsDir);
-            File.WriteAllText(target, Markdown.StripFrontmatter(File.ReadAllText(skill.SkillFile)));
-            written.Add(target);
+            var legacyFile = Path.Combine(LegacySkillsRoot, skill.Name, "SKILL.md");
+            if (File.Exists(legacyFile))
+            {
+                Console.Error.WriteLine(
+                    $"[codex] warning: duplicate skill '{skill.Name}' at {legacyFile} — " +
+                    $"left unchanged; Codex can discover it alongside {Path.Combine(SkillsRoot, skill.Name)}");
+            }
+            written.AddRange(CopyTree(skill.Dir, Path.Combine(SkillsRoot, skill.Name)));
         }
         return written;
     }
@@ -59,25 +64,31 @@ public sealed class CodexHarness : Harness
 
     public override int ImportSkills()
     {
-        if (!Directory.Exists(PromptsDir))
+        var imported = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var root in new[] { SkillsRoot, LegacySkillsRoot })
         {
-            return 0;
-        }
-        var count = 0;
-        foreach (var prompt in Directory.GetFiles(PromptsDir, "*.md"))
-        {
-            var name = Path.GetFileNameWithoutExtension(prompt);
-            var dir = Path.Combine(Paths.SkillsDir, name);
-            Directory.CreateDirectory(dir);
-            var body = File.ReadAllText(prompt).TrimEnd();
-            if (!body.StartsWith("---"))
+            if (!Directory.Exists(root))
             {
-                body = $"---\nname: {name}\ndescription: imported from codex prompt\n---\n\n{body}";
+                continue;
             }
-            File.WriteAllText(Path.Combine(dir, "SKILL.md"), body + "\n");
-            count++;
+            foreach (var dir in Directory.GetDirectories(root))
+            {
+                var name = Path.GetFileName(dir);
+                if (name == ".system" || !File.Exists(Path.Combine(dir, "SKILL.md")))
+                {
+                    continue;
+                }
+                if (!imported.Add(name))
+                {
+                    Console.Error.WriteLine(
+                        $"[codex] warning: skipped duplicate skill '{name}' at {dir} — " +
+                        $"imported {Path.Combine(SkillsRoot, name)}");
+                    continue;
+                }
+                CopyTree(dir, Path.Combine(Paths.SkillsDir, name));
+            }
         }
-        return count;
+        return imported.Count;
     }
 
     public override string[]? ResumeCommand(string sessionId) =>
