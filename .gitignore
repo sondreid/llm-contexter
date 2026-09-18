@@ -7,5 +7,5 @@ obj/
 # misc
 .env
 .claude
-docs
-scripts
+docs*
+scripts*

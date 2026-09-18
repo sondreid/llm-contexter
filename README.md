@@ -1,5 +1,7 @@
 # llm-contexter
 
+One canonical set of LLM rules, skills, memories and sessions, synced to every coding CLI you use.
+
 A **harness** is a coding CLI you run: Claude Code, Codex, Cursor, Grok.
 
 One set of **userrules**, **skills**, and **memories**, maintained in one place.
@@ -8,36 +10,21 @@ store and are recalled on demand. The CLI is a thin wrapper: run
 `llm-contexter claude` and it makes sure claude has your latest rules and skills
 before launching it, then captures the session transcript when it exits.
 
-## Status
-
-POC. Implemented: userrules + skills sync, per-repo project doc sets, agents
-mode ([docs/agents.md](docs/agents.md)), memories — cross-harness knowledge
-retention ([docs/memories.md](docs/memories.md)) — and the session registry
-([docs/session-registry.md](docs/session-registry.md)). Transcript distillation
-is still design-only — see [docs/](docs/).
-
 ## Install
 
-Building requires the .NET 10 SDK. Publish a release build into a directory on
-your `PATH`:
+Requires the .NET 10 SDK. `make build` publishes a release build to `publish/`;
+`make install` also copies it to `~/.local/bin`, which must be on your `PATH`.
 
 ```sh
-dotnet publish src/LlmContexter -c Release -o ~/.local/bin
-llm-contexter status   # verify
+make install
 ```
 
-### Making it durable
+Re-run `make install` after pulling or changing the code; it overwrites the
+installed binary in place.
 
-- **PATH** — make sure `~/.local/bin` is on your `PATH` permanently:
-  - fish: `fish_add_path ~/.local/bin` (persists by itself)
-  - bash/zsh: add `export PATH="$HOME/.local/bin:$PATH"` to `~/.bashrc` / `~/.zshrc`
-- **Updating** — after pulling or changing the code, re-run the same publish
-  command; it overwrites the installed binary in place:
+### Upgrade notes
 
-  ```sh
-  dotnet publish src/LlmContexter -c Release -o ~/.local/bin
-  ```
-- **Upgrading Codex skill sync** — after publishing, run `llm-contexter sync codex`.
+- **Codex skill sync** — after publishing, run `llm-contexter sync codex`.
   Skills now live in `~/.agents/skills/<name>/`, with their metadata and supporting
   files preserved. Generated prompts recorded in the previous Codex manifest are
   removed after copying succeeds; untracked prompts remain. If the manifest is
@@ -49,7 +36,7 @@ llm-contexter status   # verify
   and no longer converts custom prompts. Sync warns about same-name legacy skill
   installations and leaves those copies untouched. Import also adopts global
   rules, so use `sync codex`, not `import codex`, for this migration.
-- **Upgrading past the harness rename** — one stored key changed name, so
+- **Harness rename** — one stored key changed name, so
   records written before the rename stop binding: a session shows a blank
   harness and silently loses native resume. Rewrite the key rather than
   deleting the records — the transcripts and native session ids are still
@@ -79,9 +66,6 @@ llm-contexter status   # verify
   dotnet publish src/LlmContexter -c Release --self-contained -r linux-x64 \
     -p:PublishSingleFile=true -o ~/.local/bin
   ```
-- **Prefer `llm_contexter` (underscore)?** Add an alias:
-  - fish: `alias --save llm_contexter=llm-contexter`
-  - bash/zsh: `alias llm_contexter=llm-contexter` in your rc file
 
 The binary has no state of its own — everything lives in `~/.llm-contexter/`,
 so reinstalling or updating never loses rules, skills, or projects.
@@ -273,3 +257,7 @@ Durable knowledge belongs in a memory; a resume continues one task.
 - [docs/memories.md](docs/memories.md) — memories: cross-harness knowledge retention and session capture
 - [docs/session-registry.md](docs/session-registry.md) — the session registry: tracking, readout, and the two resume tiers
 - [docs/context-and-delegation.md](docs/context-and-delegation.md) — original design doc for context retention and delegation (both since shipped, see status notes)
+
+## License
+
+MIT, see [LICENSE](LICENSE).
