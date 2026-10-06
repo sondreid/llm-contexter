@@ -8,4 +8,6 @@ build:
 
 install: build
 	mkdir -p $(BIN)
+	cd $(OUT) && find . -type f -exec rm -f "$(BIN)/{}" \;
 	cp -R $(OUT)/. $(BIN)/
+	$(BIN)/llm-contexter --help > /dev/null && echo "installed $(BIN)/llm-contexter"

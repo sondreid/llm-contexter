@@ -73,7 +73,7 @@ internal static class ProjectSync
             state.Hashes[Path.Combine(repoRoot, harness.ProjectRulesRelativePath)] = blockHash;
         }
 
-        CleanupStaleAndSaveManifest(project, written, state, RepoDocs.DirIn(repoRoot));
+        CleanupStaleAndSaveManifest(project, written, state, RepoDocs.DirIn(repoRoot), force);
     }
 
     /// <summary>
@@ -202,27 +202,44 @@ internal static class ProjectSync
 
     /// <summary>
     /// Deletes doc copies the store no longer has, then records what we wrote.
-    /// The manifest is per project; doc copies are the only files we own in the
-    /// repo (the per-harness files are only ever touched inside the managed block).
+    /// The manifest is per project and spans every repo the project was synced
+    /// into, so only entries under this repo's docs dir are cleaned up or replaced.
+    /// Doc copies are the only files we own in the repo (the per-harness files are
+    /// only ever touched inside the managed block). A stale copy edited since our
+    /// last write goes through the override safeguard; if declined it stays on disk
+    /// and in the manifest, so the next sync asks again.
     /// </summary>
     private static void CleanupStaleAndSaveManifest(
-        Project project, List<string> written, SyncState state, string docsRoot)
+        Project project, List<string> written, SyncState state, string docsRoot, bool force)
     {
-        var stale = state.Files.Except(written).Where(File.Exists).ToList();
-        foreach (var file in stale)
+        var prefix = docsRoot + Path.DirectorySeparatorChar;
+        var mine = state.Files.Where(f => f.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+        var stale = mine.Except(written).Where(File.Exists).ToList();
+        var edited = stale
+            .Where(f => SyncState.Hash(File.ReadAllText(f)) != state.Hashes.GetValueOrDefault(f))
+            .ToList();
+        var kept = ConfirmStaleDelete(project, edited, docsRoot, force) ? new List<string>() : edited;
+        var deleted = stale.Except(kept).ToList();
+        foreach (var file in deleted)
         {
             File.Delete(file);
             state.Hashes.Remove(file);
         }
-        if (stale.Count > 0)
+        if (deleted.Count > 0)
         {
-            Report.Note($"[{project.Name}] removed {stale.Count} stale doc file(s)");
+            Report.Note($"[{project.Name}] removed {deleted.Count} stale doc file(s)");
             if (Directory.Exists(docsRoot))
             {
                 SyncEngine.PruneEmptyDirs(docsRoot);
             }
         }
-        state.Files = written;
+        state.Files = state.Files.Except(mine).Concat(written).Concat(kept).ToList();
         state.Save(SyncState.ProjectManifest(project.Name));
     }
+
+    private static bool ConfirmStaleDelete(Project project, List<string> edited, string docsRoot, bool force) =>
+        OverridePrompt.Confirm(
+            $"[{project.Name}] {edited.Count} doc file(s) removed from the store were edited in this repo and would be deleted:",
+            edited.Select(f => RepoDocs.IndexPrefix + Path.GetRelativePath(docsRoot, f).Replace('\\', '/')).ToList(),
+            force);
 }
