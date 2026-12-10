@@ -5,18 +5,19 @@ namespace LlmContexter.Sync;
 
 /// <summary>
 /// Everything the store contributes to a sync, read once and reused for every
-/// harness. Building it walks the memories and skills directories, so it must not
+/// harness. Building it walks the skills directory, so it must not
 /// happen per harness — that is the launch path.
 /// </summary>
 internal sealed record SyncPlan(string? RulesBlock, IReadOnlyList<Skill> Skills)
 {
     /// <summary>
     /// Reads everything the store contributes to a sync, seeding the built-in
-    /// skills (memory, sessions) into the store first so they are part of it.
+    /// sessions skill into the store first so it is part of it, and retiring the
+    /// memory skill earlier versions seeded.
     /// </summary>
     public static SyncPlan BuildAndSeedBuiltInSkills()
     {
-        Memories.MemorySkill.EnsureSeeded();
+        BuiltInSkill.Retire("memory", "# Cross-harness memory (llm-contexter)");
         Sessions.SessionsSkill.EnsureSeeded();
         return new SyncPlan(SyncEngine.ComposeRulesBlock(), CanonicalStore.ListSkills());
     }

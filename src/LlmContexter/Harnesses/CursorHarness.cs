@@ -18,10 +18,10 @@ namespace LlmContexter.Harnesses;
 /// Cursor's own bundled skills live separately in `~/.cursor/skills-cursor/`
 /// with their own manifest — never touched here.
 ///
-/// **No transcript capture.** Cursor stores chats as SQLite under
+/// **No transcripts.** Cursor stores chats as SQLite under
 /// `~/.cursor/chats/&lt;hash&gt;/&lt;uuid&gt;/store.db`, not JSONL, so
 /// <see cref="TranscriptRenderer"/> cannot read them and reading them would put
-/// SQLite on the launch path (Invariant #4). Capture, `sessions readout` and
+/// SQLite on the launch path (Invariant #4). `sessions readout` and
 /// native resume are therefore unavailable for cursor sessions.
 ///
 /// Headless (`-p --output-format stream-json`) and `--resume &lt;chatId&gt;` exist,

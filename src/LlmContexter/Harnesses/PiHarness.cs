@@ -19,7 +19,7 @@ namespace LlmContexter.Harnesses;
 ///
 /// **Sessions** live under ~/.pi/agent/sessions/--&lt;cwd slug&gt;--/&lt;ts&gt;_&lt;id&gt;.jsonl;
 /// the first line is a session header recording the cwd. Subagent extensions
-/// write child sessions into subdirectories — those are not captured.
+/// write child sessions into subdirectories — those are never recorded.
 ///
 /// **Headless** is `pi --mode json`: a session header, then events, where
 /// message_end carries each final message. pi never asks for tool approval and

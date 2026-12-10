@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 namespace LlmContexter.Store;
 
 /// <summary>
-/// Skills, projects and memories are directories or files named by the user, so
+/// Skills and projects are directories named by the user, so
 /// a name is kebab-case only: lowercase letters, digits and dashes, starting with
 /// a letter or digit, at most 64 characters. That keeps path separators and dot
 /// segments out of a name before it ever reaches Path.Combine.

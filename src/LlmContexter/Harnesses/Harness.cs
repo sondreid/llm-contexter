@@ -77,7 +77,7 @@ internal abstract class Harness
     /// <summary>
     /// Native transcript files written for sessions started in
     /// <paramref name="cwd"/> at or after <paramref name="sinceUtc"/> — used
-    /// for session capture after launch. Default: none (capture unsupported).
+    /// to record the session's transcript after launch. Default: none (unsupported).
     /// </summary>
     public virtual IEnumerable<string> FindSessionTranscripts(string cwd, DateTime sinceUtc) =>
         Enumerable.Empty<string>();
@@ -91,10 +91,10 @@ internal abstract class Harness
     /// <summary>
     /// The transcript this harness is writing *right now* for a session started
     /// in <paramref name="cwd"/> at <paramref name="startedUtc"/> — used to read a
-    /// session that has not exited yet, before capture has copied anything.
+    /// session that has not exited yet, before its record names a transcript.
     ///
     /// Must be **strict**: return null rather than a guess. Unlike
-    /// <see cref="FindSessionTranscripts"/>, which post-exec capture bounds by the
+    /// <see cref="FindSessionTranscripts"/>, which the post-exec lookup bounds by the
     /// launch window, a live read has no such bound, so a loose match could hand
     /// back a different project's conversation. Default: unsupported.
     /// </summary>

@@ -17,9 +17,6 @@ internal static class Paths
     public static string UserRules => Path.Combine(CanonicalRoot, "userrules.md");
     public static string SkillsDir => Path.Combine(CanonicalRoot, "skills");
     public static string ProjectsDir => Path.Combine(CanonicalRoot, "projects");
-    public static string MemoriesDir => Path.Combine(CanonicalRoot, "memories");
-    public static string MemoryIndexFile => Path.Combine(MemoriesDir, "MEMORY.md");
-    public static string MemorySessionsDir => Path.Combine(MemoriesDir, "sessions");
     public static string SessionsDir => Path.Combine(CanonicalRoot, "sessions");
     public static string StateDir => Path.Combine(CanonicalRoot, "state");
     public static string AgentsDir => Path.Combine(CanonicalRoot, "agents");

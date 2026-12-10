@@ -1,14 +1,14 @@
 # llm-contexter
 
-One canonical set of LLM rules, skills, memories and sessions, synced to every coding CLI you use.
+One canonical set of LLM rules, skills and project docs, synced to every coding CLI you use.
 
 A **harness** is a coding CLI you run: Claude Code, Codex, Cursor, Grok, pi.
 
-One set of **userrules**, **skills**, and **memories**, maintained in one place.
-Rules and skills are synced to every harness you use; memories stay in the shared
-store and are recalled on demand. The CLI is a thin wrapper: run
+One set of **userrules**, **skills**, and **project docs**, maintained in one
+place and synced to every harness you use. The CLI is a thin wrapper: run
 `llm-contexter claude` and it makes sure claude has your latest rules and skills
-before launching it, then captures the session transcript when it exits.
+before launching it, then records where the harness wrote the session
+transcript when it exits.
 
 ## Install
 
@@ -44,11 +44,8 @@ installed binary in place.
 
   ```sh
   cp -R ~/.llm-contexter ~/.llm-contexter.bak         # rollback
-  sed -i '' 's/"Tool":/"Harness":/' \
-    ~/.llm-contexter/sessions/*.json \
-    ~/.llm-contexter/memories/sessions/*/*/meta.json
-  rm ~/.llm-contexter/skills/memory/SKILL.md          # reseeds, reworded
-  rm ~/.llm-contexter/skills/sessions/SKILL.md        # same, both built-ins
+  sed -i '' 's/"Tool":/"Harness":/' ~/.llm-contexter/sessions/*.json
+  rm ~/.llm-contexter/skills/sessions/SKILL.md        # reseeds, reworded
   llm-contexter sync
   ```
 
@@ -97,10 +94,6 @@ llm-contexter codex --model gpt-5
 | `llm-contexter project <name> sync [--force\|--yes]` | Run inside a repo: write the project docs into that repo's harness files |
 | `llm-contexter project <name> import [--force\|--yes]` | Run inside a repo: pull that repo's project docs back into the store (repo → store) |
 | `llm-contexter project list` | List project doc sets |
-| `llm-contexter memory list [--all]\|search <q>\|show <name>` | Recall cross-harness memories; `--all` includes memories scoped to other repos ([docs](docs/memories.md)) |
-| `llm-contexter memory save <name> [--desc <d>] [--project <repo>] [--file <path>]` | Save a memory — body on stdin unless `--file`; `--project <repo>` scopes it to one repo, `--global` (the default) keeps it everywhere |
-| `llm-contexter memory path` | Print the memories directory |
-| `llm-contexter memory sessions list\|prune` | Inspect or clean captured session transcripts |
 | `llm-contexter sessions list [--all]` | Tracked sessions, newest first (20 by default) |
 | `llm-contexter sessions active` | Sessions whose wrapper process is alive: where, last transcript write, native id |
 | `llm-contexter sessions show <id>` | One session's record: harness, status, native id, transcript path, resume tier |
@@ -121,10 +114,6 @@ The canonical store lives in `~/.llm-contexter/`:
 │   └── <name>/SKILL.md   # one directory per skill (Claude-style layout)
 ├── projects/
 │   └── <name>/           # PROJECT.md + docs/ for one repo
-├── memories/
-│   ├── MEMORY.md         # generated index, one line per memory
-│   ├── <name>.md         # cross-harness briefings, recalled on demand
-│   └── sessions/         # transcripts captured when a wrapped CLI exits
 ├── sessions/<id>.json    # session registry: every launch and agent run
 ├── agents/               # agents mode: config.json, starter-prompt.md, agents.db
 └── state/                # per-harness sync manifests (managed, don't edit)
@@ -192,30 +181,13 @@ knows it's a repo) and asks before overwriting store files that already differ
 (`--force` to skip the prompt). Use it to capture docs you authored directly in
 a repo into the canonical project.
 
-## Memories
-
-Knowledge from one session, available in the next — no matter which CLI is on
-either end:
-
-```sh
-# inside any wrapped CLI session, the model (or you) can run:
-llm-contexter memory save staging-db --desc "staging Postgres is on port 5433" <<'EOF'
-The staging Postgres database listens on 5433, not the default 5432.
-EOF
-# → saved to the shared store
-```
-
-A built-in `memory` skill (synced like any other skill, `$memory` in codex)
-teaches models to list and load memories when needed. Memory names, descriptions,
-and bodies are not added to global or project rules. Sessions launched through
-the wrapper also get their raw transcript captured to `memories/sessions/` on
-exit, for future distillation. Full reference: [docs/memories.md](docs/memories.md).
-
 ## Sessions
 
 Every launch through the wrapper is a tracked session — registered *before* the
 harness starts, so a session you are currently in has an id (the child gets it
-as `$LLM_CONTEXTER_REGISTRY_SESSION`) and its transcript is captured on exit.
+as `$LLM_CONTEXTER_REGISTRY_SESSION`). On exit the record points at the
+harness's own transcript file; nothing is copied, so a transcript the harness
+later deletes can no longer be read or replayed.
 Agent runs land in the same registry. Full reference:
 [docs/session-registry.md](docs/session-registry.md).
 
@@ -249,12 +221,9 @@ Replay never summarizes: if the rendered transcript exceeds 200,000 bytes it
 refuses and names the way out (`--tail <n>`). Raise or lower that ceiling with
 `LLM_CONTEXTER_REPLAY_MAX_BYTES` (a positive byte count).
 
-Durable knowledge belongs in a memory; a resume continues one task.
-
 ## Docs
 
 - [docs/architecture.md](docs/architecture.md) — current design and how to add a harness
-- [docs/memories.md](docs/memories.md) — memories: cross-harness knowledge retention and session capture
 - [docs/session-registry.md](docs/session-registry.md) — the session registry: tracking, readout, and the two resume tiers
 - [docs/context-and-delegation.md](docs/context-and-delegation.md) — original design doc for context retention and delegation (both since shipped, see status notes)
 

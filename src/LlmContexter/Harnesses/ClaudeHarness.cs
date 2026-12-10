@@ -37,7 +37,9 @@ internal sealed class ClaudeHarness : Harness
     /// <summary>
     /// Searches this cwd's directory when it exists so concurrent sessions elsewhere
     /// are not swept up, and falls back to the whole tree when the slug guess misses.
-    /// The fallback is safe here only because capture bounds results by the launch window.
+    /// The fallback is safe here only because the post-exec lookup bounds results by the launch window.
+    /// Subagent transcripts (&lt;session&gt;/subagents/agent-*.jsonl) are excluded: they
+    /// are not resumable sessions and often finish after the main transcript's last write.
     /// </summary>
     public override IEnumerable<string> FindSessionTranscripts(string cwd, DateTime sinceUtc)
     {
@@ -49,7 +51,8 @@ internal sealed class ClaudeHarness : Harness
         var cwdDir = CwdDir(cwd);
         var searchRoot = Directory.Exists(cwdDir) ? cwdDir : root;
         return Directory.GetFiles(searchRoot, "*.jsonl", SearchOption.AllDirectories)
-            .Where(f => File.GetLastWriteTimeUtc(f) >= sinceUtc);
+            .Where(f => File.GetLastWriteTimeUtc(f) >= sinceUtc
+                        && Path.GetFileName(Path.GetDirectoryName(f)) != "subagents");
     }
 
     /// <summary>

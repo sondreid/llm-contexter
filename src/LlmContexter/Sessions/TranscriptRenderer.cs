@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace LlmContexter.Sessions;
 
 /// <summary>
-/// Reads a captured session transcript (JSONL) into conversation turns and
+/// Reads a harness's native session transcript (JSONL) into conversation turns and
 /// formats them as plain "User:/Assistant:" text. Best-effort across harness
 /// formats: claude project transcripts (type user/assistant with
 /// message.content), codex rollouts (response_item payload messages), pi

@@ -132,7 +132,7 @@ internal static class SessionCommand
         }
         Console.WriteLine($"created:    {s.CreatedUtc:yyyy-MM-dd HH:mm:ss} utc{(s.EndedUtc is null ? "" : $"   ended: {s.EndedUtc:yyyy-MM-dd HH:mm:ss} utc")}");
         Console.WriteLine($"native sid: {s.NativeSessionId ?? "(none — replay only)"}");
-        Console.WriteLine($"transcript: {s.TranscriptPath ?? "(none captured)"}");
+        Console.WriteLine($"transcript: {s.TranscriptPath ?? "(none recorded)"}");
         Console.WriteLine($"resume:     {(tier == "-" ? "unavailable" : $"llm-contexter sessions resume {s.Id} ({tier})")}");
         return 0;
     }
@@ -214,10 +214,12 @@ internal static class SessionCommand
         Harness.All.FirstOrDefault(h => h.Name == name);
 
     /// <summary>
-    /// The transcript to read: the captured copy if there is one, else — for a
-    /// session that has not exited yet — the one the harness is writing live.
-    /// Capture only happens after exec, so without this a running session could
-    /// never be read, which is most of the point of reading one at all.
+    /// The transcript to read: the harness's own file recorded at exit, else —
+    /// for a session that has not exited yet — the one it is writing live. The
+    /// record is completed only after exec, so without this a running session
+    /// could never be read, which is most of the point of reading one at all.
+    /// The recorded file is the harness's, not a copy, so the harness's own
+    /// cleanup can delete it.
     /// </summary>
     private static (string Path, bool IsLive) ResolveTranscript(Session s)
     {
@@ -227,7 +229,9 @@ internal static class SessionCommand
         }
         if (s.Status != SessionStatus.Running)
         {
-            throw new ContexterError($"session {s.Id} has no captured transcript to read");
+            throw new ContexterError(s.TranscriptPath is null
+                ? $"session {s.Id} has no recorded transcript to read"
+                : $"session {s.Id}'s transcript {s.TranscriptPath} no longer exists");
         }
 
         var harness = KnownHarness(s.Harness)

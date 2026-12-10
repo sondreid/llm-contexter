@@ -63,7 +63,6 @@ internal static class Program
                 "rules" => CmdRules(rest),
                 "skills" => CmdSkills(rest),
                 "project" => CmdProject(rest),
-                "memory" or "memories" => Memories.MemoryCommand.Run(rest),
                 "sessions" => Sessions.SessionCommand.Run(rest),
                 "agents" => Agents.AgentsCommand.Run(rest),
                 "status" => CmdStatus(),
@@ -81,8 +80,9 @@ internal static class Program
     private static int Usage()
     {
         Console.WriteLine($"""
-            llm-contexter — one canonical set of userrules, skills, memories and
-            sessions, synced to every harness. A harness is a coding CLI you run.
+            llm-contexter — one canonical set of userrules, skills and project docs,
+            synced to every harness, plus a registry of the sessions you launch
+            through it. A harness is a coding CLI you run.
 
             usage: llm-contexter <command> [args...]
 
@@ -96,9 +96,6 @@ internal static class Program
 
             projects
             {ProjectSyntax}
-
-            memories
-            {Memories.MemoryCommand.Syntax}
 
             sessions
             {Sessions.SessionCommand.Syntax}
@@ -145,8 +142,8 @@ internal static class Program
     /// <summary>
     /// The tracked interactive launch lifecycle shared by direct launches and
     /// fresh session continuations. The recorded start time is skewed a little
-    /// into the past so filesystem timestamp granularity cannot make capture miss
-    /// the transcript.
+    /// into the past so filesystem timestamp granularity cannot make the
+    /// transcript lookup miss the transcript.
     /// </summary>
     internal static int LaunchHarness(Harness harness, string[] harnessArgs, string cwd,
         string? projectName, string? parent = null, string kind = SessionKind.Launch)
@@ -174,14 +171,13 @@ internal static class Program
             : new Dictionary<string, string> { [SessionStore.RegistrySessionEnv] = sessionId };
         var exitCode = ChildProcess.Run(argv, cwd, $" — is {harness.Name} installed?", env);
 
-        var captured = Memories.SessionCapture.Capture(harness, cwd, startUtc, exitCode);
-        CompleteLaunchSession(sessionId, harness, cwd, projectName, parent, kind, startUtc, exitCode, captured);
+        CompleteLaunchSession(sessionId, harness, cwd, projectName, parent, kind, startUtc, exitCode);
         return exitCode;
     }
 
     /// <summary>
     /// Registers the launch as `running` before exec so a live session has an id
-    /// (Invariant #6: registration is before exec, capture stays after). Plain
+    /// (Invariant #6: registration is before exec, the transcript lookup after). Plain
     /// JSON only (Invariant #4). Never throws — returns null if the write failed,
     /// and the launch proceeds without a live handle.
     /// </summary>
@@ -217,21 +213,22 @@ internal static class Program
     /// <summary>
     /// Finalizes the record written by <see cref="BeginLaunchSession"/>. Falls
     /// back to a fresh completed record when registration failed, so a failed
-    /// pre-write costs the live handle, not the history.
+    /// pre-write costs the live handle, not the history. The transcript is
+    /// recorded as a path to the harness's own file, never copied: the
+    /// last-written one the harness attributes to this launch.
     /// </summary>
     private static void CompleteLaunchSession(string? sessionId, Harness harness, string cwd, string? project,
-        string? parent, string kind, DateTime startUtc, int exitCode,
-        IReadOnlyList<Memories.SessionCapture.CapturedTranscript> captured)
+        string? parent, string kind, DateTime startUtc, int exitCode)
     {
         try
         {
-            var primary = captured
-                .OrderByDescending(c => File.GetLastWriteTimeUtc(c.StoredPath))
+            var primary = harness.FindSessionTranscripts(cwd, startUtc)
+                .OrderByDescending(File.GetLastWriteTimeUtc)
                 .FirstOrDefault();
             SessionStore.Save(new Session(
                 Id: sessionId ?? SessionStore.NewId(),
                 Harness: harness.Name,
-                NativeSessionId: primary is null ? null : harness.TryExtractSessionId(primary.NativePath),
+                NativeSessionId: primary is null ? null : harness.TryExtractSessionId(primary),
                 Kind: kind,
                 Parent: parent,
                 Model: null,
@@ -241,7 +238,7 @@ internal static class Program
                 Pid: null,
                 CreatedUtc: startUtc,
                 EndedUtc: DateTime.UtcNow,
-                TranscriptPath: primary?.StoredPath));
+                TranscriptPath: primary));
         }
         catch (Exception e)
         {
@@ -452,9 +449,6 @@ internal static class Program
         Console.WriteLine($"skills:    {skills.Count} ({string.Join(", ", skills.Select(s => s.Name))})");
         var projects = ProjectStore.List();
         Console.WriteLine($"projects:  {projects.Count} ({string.Join(", ", projects.Select(p => p.Name))})");
-        var memories = MemoryStore.List();
-        var captured = Memories.SessionCapture.ListCaptured();
-        Console.WriteLine($"memories:  {memories.Count} ({string.Join(", ", memories.Select(m => m.Name))}), {captured.Count} captured session(s)");
         Console.WriteLine();
 
         var expectedBlock = SyncEngine.ComposeRulesBlock();

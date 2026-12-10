@@ -44,7 +44,7 @@ internal sealed class CodexHarness : Harness
     /// with no cwd in the path. A rollout's first line is a session_meta event
     /// whose payload records the cwd codex was started in, so only rollouts for
     /// exactly this cwd qualify — codex sessions in other repos that write during
-    /// the launch window are not captured.
+    /// the launch window are not recorded.
     /// </summary>
     public override IEnumerable<string> FindSessionTranscripts(string cwd, DateTime sinceUtc)
     {

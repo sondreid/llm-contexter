@@ -1,7 +1,7 @@
 namespace LlmContexter;
 
 /// <summary>
-/// The one place library code (Sync/, Store/, Harnesses/, Memories/) writes
+/// The one place library code (Sync/, Store/, Harnesses/) writes
 /// progress and warnings. Everything goes to stderr so stdout stays the
 /// command's data — a path, a transcript, a model's result — for callers and
 /// models that parse it.

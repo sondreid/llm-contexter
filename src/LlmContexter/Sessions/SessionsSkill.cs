@@ -1,8 +1,8 @@
 namespace LlmContexter.Sessions;
 
 /// <summary>
-/// The built-in `sessions` skill. Seeded and synced exactly like the memory
-/// skill (see <see cref="Store.BuiltInSkill"/>). The description is deliberately
+/// The built-in `sessions` skill, seeded into the store and synced like any
+/// other skill (see <see cref="Store.BuiltInSkill"/>). The description is deliberately
 /// narrow: a loose one has models reading transcripts out of curiosity, which is
 /// expensive and mostly noise.
 /// </summary>
@@ -67,11 +67,9 @@ internal static class SessionsSkill
 
         - Prefer `--tail` first, for both readout and resume. Whole transcripts are
           large and mostly irrelevant to the question at hand.
-        - Durable knowledge belongs in a memory (`llm-contexter memory save`), not in a
-          transcript someone has to re-read.
-        - If the user wants a distilled briefing rather than a replay, write one and
-          save it as a memory — that is what memories are for.
         """;
 
-    public static void EnsureSeeded() => Store.BuiltInSkill.EnsureSeeded(Name, SkillMd);
+    /// <summary>Copies seeded before memories were removed still point models at `memory save`.</summary>
+    public static void EnsureSeeded() =>
+        Store.BuiltInSkill.EnsureSeeded(Name, SkillMd, obsoleteText: "llm-contexter memory save");
 }
