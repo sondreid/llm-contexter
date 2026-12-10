@@ -13,7 +13,7 @@ internal static class SessionsSkill
     public const string SkillMd = """
         ---
         name: sessions
-        description: Read what another coding session did, or hand this session's context to a different harness (claude, codex, cursor, grok). Use when the user refers to work done in another session or another CLI, asks to continue or pick up earlier work, or asks to move this task to a different harness. Not for browsing — only reach for a session you have a reason to read.
+        description: Read what another coding session did, or hand this session's context to a different harness (claude, codex, cursor, grok, pi). Use when the user refers to work done in another session or another CLI, asks to continue or pick up earlier work, or asks to move this task to a different harness. Not for browsing — only reach for a session you have a reason to read.
         ---
 
         # Sessions across harnesses (llm-contexter)

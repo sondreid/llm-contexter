@@ -14,13 +14,13 @@ internal static class MemorySkill
     private const string SkillMd = """
         ---
         name: memory
-        description: Store and recall knowledge shared across harnesses (claude, codex, cursor, grok) and across sessions. Use when the user says "remember this", "save for later", or asks "what do we know about ...", and when durable findings from this session would help future ones.
+        description: Store and recall knowledge shared across harnesses (claude, codex, cursor, grok, pi) and across sessions. Use when the user says "remember this", "save for later", or asks "what do we know about ...", and when durable findings from this session would help future ones.
         ---
 
         # Cross-harness memory (llm-contexter)
 
         Memories are short, curated markdown briefings shared by every harness (a
-        coding CLI — claude, codex, cursor, grok) on this machine. They live in
+        coding CLI — claude, codex, cursor, grok, pi) on this machine. They live in
         `~/.llm-contexter/memories/` and are accessed by running the `llm-contexter`
         CLI with your shell tool.
 

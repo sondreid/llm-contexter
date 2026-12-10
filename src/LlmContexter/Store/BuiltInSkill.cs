@@ -3,7 +3,7 @@ namespace LlmContexter.Store;
 /// <summary>
 /// Skills llm-contexter ships itself. They are written into the canonical store
 /// on sync and then distributed to every harness by the ordinary skill sync — a
-/// native skill directory for Claude, Codex, and Cursor. Seeding is
+/// native skill directory for Claude, Codex, Cursor, and pi. Seeding is
 /// write-if-missing so user edits survive; the flip side is that an
 /// already-seeded copy is NOT updated when the shipped text changes, so a
 /// reworded skill needs the store copy deleted.

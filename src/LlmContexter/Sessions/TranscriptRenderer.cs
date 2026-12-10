@@ -7,9 +7,11 @@ namespace LlmContexter.Sessions;
 /// Reads a captured session transcript (JSONL) into conversation turns and
 /// formats them as plain "User:/Assistant:" text. Best-effort across harness
 /// formats: claude project transcripts (type user/assistant with
-/// message.content), codex rollouts (response_item payload messages), and a
-/// generic top-level role/content fallback. Lines it cannot interpret are
-/// skipped.
+/// message.content), codex rollouts (response_item payload messages), pi
+/// sessions (type message with message.role), and a
+/// generic top-level role/content fallback. Only user and assistant turns are
+/// kept — codex developer prompts and injected context are dropped. Lines it
+/// cannot interpret are skipped.
 /// </summary>
 internal static class TranscriptRenderer
 {
@@ -23,7 +25,7 @@ internal static class TranscriptRenderer
         foreach (var root in Jsonl.Read(transcriptPath))
         {
             var (role, text) = ExtractTurn(root);
-            if (role is null || string.IsNullOrWhiteSpace(text))
+            if (role is not ("user" or "assistant") || string.IsNullOrWhiteSpace(text) || IsInjectedContext(text))
             {
                 continue;
             }
@@ -47,6 +49,15 @@ internal static class TranscriptRenderer
         return sb.ToString().TrimEnd();
     }
 
+    /// <summary>
+    /// Context codex injects as user messages: the AGENTS.md contents and the
+    /// environment block. Neither is something the user typed.
+    /// </summary>
+    private static readonly string[] InjectedContextPrefixes = { "# AGENTS.md instructions", "<environment_context>" };
+
+    private static bool IsInjectedContext(string text) =>
+        InjectedContextPrefixes.Any(p => text.TrimStart().StartsWith(p, StringComparison.Ordinal));
+
     private static (string? Role, string? Text) ExtractTurn(JsonElement root)
     {
         if (root.TryGetProperty("isMeta", out var meta) && meta.ValueKind == JsonValueKind.True)
@@ -59,6 +70,13 @@ internal static class TranscriptRenderer
         if (type is "user" or "assistant" && root.TryGetProperty("message", out var message))
         {
             return (type, ExtractContent(message));
+        }
+
+        if (type == "message"
+            && root.TryGetProperty("message", out var piMessage)
+            && piMessage.TryGetProperty("role", out var piRole))
+        {
+            return (piRole.GetString(), ExtractContent(piMessage));
         }
 
         if (type == "response_item"

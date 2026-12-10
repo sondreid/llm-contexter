@@ -17,7 +17,7 @@ internal abstract class Harness
     /// sync, status and agents mode all read it.
     /// </summary>
     public static readonly Harness[] All =
-        { new ClaudeHarness(), new CodexHarness(), new CursorHarness(), new GrokHarness() };
+        { new ClaudeHarness(), new CodexHarness(), new CursorHarness(), new GrokHarness(), new PiHarness() };
 
     public static Harness Resolve(string? name) =>
         All.FirstOrDefault(h => h.Name == name)
@@ -59,6 +59,14 @@ internal abstract class Harness
     /// absolute paths of every file written (used for stale-file cleanup).
     /// </summary>
     public abstract List<string> SyncSkills(IReadOnlyList<Skill> skills);
+
+    /// <summary>
+    /// Name of the skill manifest under state/. Harnesses that sync into the same
+    /// skills directory must share one manifest: with two, a skill deleted by one
+    /// harness's sync stays listed in the other's, and a user's own skill later
+    /// created at that path would be deleted by the second sync.
+    /// </summary>
+    public virtual string ManifestName => Name;
 
     /// <summary>Directory whose empty subdirectories may be pruned after stale-file cleanup.</summary>
     public virtual string? PrunableSkillsRoot => null;
@@ -111,7 +119,7 @@ internal abstract class Harness
     /// </summary>
     public virtual RunResult RunHeadless(RunKind kind, string model, string prompt, string? systemPrompt,
         string[]? extraArgs, IReadOnlyDictionary<string, string> env, Action<int> onStarted, bool quiet) =>
-        throw new ContexterError($"no headless runner for harness '{Name}' (supported: claude, codex)");
+        throw new ContexterError($"no headless runner for harness '{Name}' (supported: claude, codex, pi)");
 
     /// <summary>Copies every canonical skill into &lt;root&gt;/&lt;name&gt;/ verbatim; returns the files written.</summary>
     protected static List<string> CopySkillsTo(string root, IReadOnlyList<Skill> skills)
@@ -156,12 +164,14 @@ internal abstract class Harness
     }
 
     protected static Process StartProcess(string executable, IEnumerable<string> args,
-        IReadOnlyDictionary<string, string> env, Action<int> onStarted, bool redirectStdout)
+        IReadOnlyDictionary<string, string> env, Action<int> onStarted, bool redirectStdout,
+        bool closeStdin = false)
     {
         var psi = new ProcessStartInfo(executable)
         {
             UseShellExecute = false,
             RedirectStandardOutput = redirectStdout,
+            RedirectStandardInput = closeStdin,
         };
         foreach (var a in args)
         {
@@ -175,6 +185,10 @@ internal abstract class Harness
         {
             var process = Process.Start(psi)
                 ?? throw new ContexterError($"failed to start '{executable}'");
+            if (closeStdin)
+            {
+                process.StandardInput.Close();
+            }
             onStarted(process.Id);
             return process;
         }

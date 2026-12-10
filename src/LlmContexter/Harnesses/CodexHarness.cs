@@ -41,7 +41,10 @@ internal sealed class CodexHarness : Harness
 
     /// <summary>
     /// Rollouts land under ~/.codex/sessions/yyyy/mm/dd/rollout-&lt;ts&gt;-&lt;uuid&gt;.jsonl
-    /// with no cwd in the path, so capture filters by mtime only.
+    /// with no cwd in the path. A rollout's first line is a session_meta event
+    /// whose payload records the cwd codex was started in, so only rollouts for
+    /// exactly this cwd qualify — codex sessions in other repos that write during
+    /// the launch window are not captured.
     /// </summary>
     public override IEnumerable<string> FindSessionTranscripts(string cwd, DateTime sinceUtc)
     {
@@ -51,18 +54,15 @@ internal sealed class CodexHarness : Harness
             return Enumerable.Empty<string>();
         }
         return Directory.GetFiles(root, "*.jsonl", SearchOption.AllDirectories)
-            .Where(f => File.GetLastWriteTimeUtc(f) >= sinceUtc);
+            .Where(f => File.GetLastWriteTimeUtc(f) >= sinceUtc && RolloutCwd(f) == cwd);
     }
 
     /// <summary>
-    /// Strict live lookup: a rollout's first line is a session_meta event whose
-    /// payload records the cwd codex was started in, so only rollouts written
-    /// for exactly this cwd qualify. Among several (a subagent thread shares its
-    /// parent's cwd), the one created closest to the session's start.
+    /// Strict live lookup: among this cwd's rollouts (a subagent thread shares
+    /// its parent's cwd), the one created closest to the session's start.
     /// </summary>
     public override string? FindLiveTranscript(string cwd, DateTime startedUtc) =>
         FindSessionTranscripts(cwd, startedUtc)
-            .Where(f => RolloutCwd(f) == cwd)
             .OrderBy(f => Math.Abs((File.GetCreationTimeUtc(f) - startedUtc).Ticks))
             .FirstOrDefault();
 

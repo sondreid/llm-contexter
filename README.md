@@ -2,7 +2,7 @@
 
 One canonical set of LLM rules, skills, memories and sessions, synced to every coding CLI you use.
 
-A **harness** is a coding CLI you run: Claude Code, Codex, Cursor, Grok.
+A **harness** is a coding CLI you run: Claude Code, Codex, Cursor, Grok, pi.
 
 One set of **userrules**, **skills**, and **memories**, maintained in one place.
 Rules and skills are synced to every harness you use; memories stay in the shared

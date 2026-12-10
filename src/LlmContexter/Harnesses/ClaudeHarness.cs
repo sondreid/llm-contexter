@@ -78,12 +78,12 @@ internal sealed class ClaudeHarness : Harness
     public override string[]? ResumeCommand(string sessionId) =>
         new[] { "claude", "--resume", sessionId };
 
-    /// <summary>Delegation is advertised in the prompt, so it must also be permitted —
-    /// headless runs cannot ask. Narrow rules: only our own spawn command, by
-    /// bare name and by the exact path of the running binary.</summary>
     /// <summary>The router only classifies; one turn keeps it from doing any work.</summary>
     private static readonly string[] RouterArgs = { "--max-turns", "1" };
 
+    /// <summary>Delegation is advertised in the prompt, so it must also be permitted —
+    /// headless runs cannot ask. Narrow rules: only our own spawn command, by
+    /// bare name and by the exact path of the running binary.</summary>
     private static string SpawnPermissions =>
         $"Bash(llm-contexter agents spawn:*),Bash({SelfExe.Path} agents spawn:*)";
 

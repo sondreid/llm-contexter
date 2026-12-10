@@ -474,7 +474,7 @@ internal static class Program
                     : $"rules: stale (run sync){unmanagedSuffix}";
             }
             var skillState = harness.SupportsSkills
-                ? $"skills: {SyncState.Load(harness.Name).Files.Count} file(s) synced"
+                ? $"skills: {SyncState.Load(harness.ManifestName).Files.Count} file(s) synced"
                 : "skills: unsupported";
             Console.WriteLine($"  {harness.Name,-8} {installed,-12} {rulesState,-24} {skillState}");
         }

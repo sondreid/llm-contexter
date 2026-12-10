@@ -92,7 +92,7 @@ internal static class SyncEngine
             return;
         }
 
-        var state = SyncState.Load(harness.Name);
+        var state = SyncState.Load(harness.ManifestName);
         var written = harness.SyncSkills(skills);
 
         var stale = state.Files.Except(written).Where(File.Exists).ToList();
@@ -106,7 +106,7 @@ internal static class SyncEngine
         }
 
         state.Files = written;
-        state.Save(harness.Name);
+        state.Save(harness.ManifestName);
 
         var staleNote = stale.Count > 0 ? $", removed {stale.Count} stale file(s)" : "";
         Report.Note($"[{harness.Name}] {skills.Count} skill(s) synced{staleNote}");
